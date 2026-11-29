@@ -372,15 +372,30 @@ export class DashboardService {
 
       // Current supplier debt is a balance, so it must not be limited to the selected chart period.
       const supplierProducts = await this.prisma.driverProduct.findMany({
-        where: { OR: [{ supplierPayable: { isNot: null } }, { supplierSettlements: { some: {} } }] },
+        where: {
+          OR: [
+            { supplierPayable: { isNot: null } },
+            { supplierSettlements: { some: {} } },
+            { supplyUnitCost: { not: null } },
+          ],
+          driver: {
+            OR: [
+              { currentStage: { in: ['COMPLETED', 'DELIVERY_FINAL_DOCS'] } },
+              { stageStatus: 'COMPLETED' },
+            ],
+          },
+        },
         select: {
+          quantity: true,
+          supplyUnitCost: true,
           supplierPayable: { select: { payableTotal: true } },
           supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, payableTotalSnapshot: true } },
         },
       });
       const supplierDebtAmount = supplierProducts.reduce((sum, product) => {
         const lastSettlement = product.supplierSettlements.at(-1);
-        const payable = product.supplierPayable?.payableTotal ?? lastSettlement?.payableTotalSnapshot ?? 0n;
+        const payable = product.supplierPayable?.payableTotal ?? lastSettlement?.payableTotalSnapshot
+          ?? (product.supplyUnitCost === null ? 0n : BigInt(product.supplyUnitCost) * BigInt(product.quantity));
         const paid = product.supplierSettlements.reduce((total, settlement) => total + settlement.amount, 0n);
         return sum + (payable > paid ? payable - paid : 0n);
       }, 0n);

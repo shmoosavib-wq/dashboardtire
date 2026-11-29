@@ -112,7 +112,8 @@ export class SupplierSettlementsService {
     return {
       items: products.map((product) => {
         const snapshot = product.supplierSettlements.at(-1);
-        const payable = product.supplierPayable?.payableTotal ?? snapshot?.payableTotalSnapshot ?? null;
+        const payable = product.supplierPayable?.payableTotal ?? snapshot?.payableTotalSnapshot
+          ?? (product.supplyUnitCost === null ? null : BigInt(product.supplyUnitCost) * BigInt(product.quantity));
         const saleTotal = product.saleUnitPrice === null ? null : BigInt(product.saleUnitPrice) * BigInt(product.quantity);
         const paid = product.supplierSettlements.reduce((sum, entry) => sum + entry.amount, 0n);
         return {
@@ -158,7 +159,8 @@ export class SupplierSettlementsService {
       });
       if (!product || (!settlementDriverStages.some((stage) => stage === product.driver.currentStage) && product.driver.stageStatus !== 'COMPLETED')) throw new NotFoundException('کالای تحویل‌شده پیدا نشد.');
       const snapshot = product.supplierSettlements.at(-1);
-      const payable = product.supplierPayable?.payableTotal ?? snapshot?.payableTotalSnapshot ?? null;
+      const payable = product.supplierPayable?.payableTotal ?? snapshot?.payableTotalSnapshot
+        ?? (product.supplyUnitCost === null ? null : BigInt(product.supplyUnitCost) * BigInt(product.quantity));
       if (payable === null) throw new BadRequestException('پیش از ثبت پرداخت، مبلغ بدهی و تأمین‌کننده را در «ثبت بدهی» ذخیره کنید.');
       if (BigInt(positiveMoney(input.payableTotal, 'مبلغ کل بدهی به تأمین‌کننده')) !== payable) {
         throw new BadRequestException('مبلغ بدهی تغییر کرده است؛ ابتدا آن را از گزینهٔ «ویرایش بدهی» ذخیره کنید.');
@@ -230,7 +232,8 @@ export class SupplierSettlementsService {
       if (!product || (!settlementDriverStages.some((stage) => stage === product.driver.currentStage) && product.driver.stageStatus !== 'COMPLETED')) throw new NotFoundException('کالای تحویل‌شده پیدا نشد.');
       const paid = product.supplierSettlements.reduce((sum, entry) => sum + entry.amount, 0n);
       if (payable < paid) throw new BadRequestException('مبلغ کل بدهی نمی‌تواند از مجموع پرداخت‌های ثبت‌شده کمتر باشد.');
-      const previousPayable = product.supplierPayable?.payableTotal ?? product.supplierSettlements.at(-1)?.payableTotalSnapshot ?? null;
+      const previousPayable = product.supplierPayable?.payableTotal ?? product.supplierSettlements.at(-1)?.payableTotalSnapshot
+        ?? (product.supplyUnitCost === null ? null : BigInt(product.supplyUnitCost) * BigInt(product.quantity));
       const previousStoreName = product.supplierPayable?.storeName ?? product.supplierSettlements.at(-1)?.storeName ?? null;
       await tx.supplierPayable.upsert({
         where: { productId },

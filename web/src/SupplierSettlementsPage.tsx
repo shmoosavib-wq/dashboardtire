@@ -86,7 +86,7 @@ function localDate() {
 function RecordSettlementModal({ product, debtOnly, onClose, onSaved }: {
   product: SupplierProduct; debtOnly: boolean; onClose: () => void; onSaved: (message: string) => Promise<void>;
 }) {
-  const firstSettlement = product.payableTotal === null;
+  const firstSettlement = !product.supplierStoreName;
   const [storeName, setStoreName] = useState(product.supplierStoreName ?? product.settlements.at(-1)?.storeName ?? '');
   const [payableTotal, setPayableTotal] = useState(product.payableTotal ?? '');
   const [amount, setAmount] = useState('');
@@ -200,7 +200,7 @@ export default function SupplierSettlementsPage({ notify }: { notify: (message: 
           <td data-label="بدهی تأمین‌کننده">{product.payableTotal === null ? '—' : `${formatMoney(product.payableTotal)} تومان`}</td>
           <td data-label="پرداخت‌شده">{product.payableTotal === null ? '—' : `${formatMoney(product.paidTotal)} تومان`}</td>
           <td data-label="اقدام"><div className="supplier-settlement-actions"><button type="button" className="btn small" onClick={() => setEditingProduct(product)}>ویرایش کالا</button><button type="button" className="btn small primary" disabled={product.payableTotal !== null && product.remaining !== null && BigInt(product.remaining) <= 0n} onClick={() => { setDebtOnly(product.payableTotal === null); setSelectedProduct(product); }}>{product.payableTotal === null ? 'ثبت بدهی' : product.remaining !== null && BigInt(product.remaining) > 0n ? 'ثبت پرداخت' : 'تسویه کامل'}</button>
-            {product.payableTotal !== null && <button type="button" className="btn small" onClick={() => { setDebtOnly(true); setSelectedProduct(product); }}>ویرایش بدهی</button>}</div>
+            {product.payableTotal !== null && <button type="button" className="btn small" onClick={() => { setDebtOnly(true); setSelectedProduct(product); }}>{product.supplierStoreName ? 'ویرایش بدهی' : 'ثبت بدهی'}</button>}</div>
             {product.settlements.length > 0 && <details className="supplier-payment-history"><summary>{faNumber(product.settlements.length)} پرداخت ثبت‌شده</summary><div>{product.settlements.map((settlement) => <p key={settlement.id}><b>{settlement.storeName}</b><span>{formatMoney(settlement.amount)} تومان · {displayDate(settlement.settledAt)}</span><small>ثبت‌کننده: {settlement.registeredBy.name}</small></p>)}</div></details>}
           </td>
         </tr>)}</tbody>
