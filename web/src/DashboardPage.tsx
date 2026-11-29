@@ -21,6 +21,7 @@ type DashboardResponse = {
     salesAmount: string | null;
     receivedAmount: string | null;
     supplierPaidAmount: string | null;
+    supplierDebtAmount: string | null;
     cashflowNet: string | null;
     nextDueAmount: string | null;
     overdueAmount: string | null;
@@ -28,7 +29,7 @@ type DashboardResponse = {
     nextDueCount: number | null;
   };
   series: DashboardSeriesItem[];
-  cashflow?: { period: CashflowPeriod; totals: { receivedAmount: string; supplierPaidAmount: string; cashflowNet: string }; series: DashboardSeriesItem[] };
+  cashflow?: { period: CashflowPeriod; totals: { receivedAmount: string; supplierPaidAmount: string; supplierDebtAmount: string; cashflowNet: string }; series: DashboardSeriesItem[] };
   dueItems: { id: string; driverId: string; driverName: string; number: number; amount: string; dueAt: string; overdue: boolean; dueSoon: boolean }[] | null;
   activity: { id: string; eventType: string; createdAt: string; driverId: string | null; driverName: string | null; actorName: string | null }[];
 };
@@ -230,6 +231,7 @@ export default function DashboardPage({ onOpenStage, onOpenInstallments }: {
   const latestUpdate = data?.generatedAt ? displayDateTime(data.generatedAt) : '—';
   const cashflowReceived = data?.cashflow?.totals.receivedAmount;
   const cashflowSupplierPaid = data?.cashflow?.totals.supplierPaidAmount;
+  const supplierDebtAmount = data?.totals.supplierDebtAmount;
   const cashflowNet = data?.cashflow?.totals.cashflowNet;
   const cashflowReady = data?.cashflow?.period === cashflowPeriod;
   const cashflowNetValue = BigInt(cashflowNet || '0');
@@ -243,6 +245,7 @@ export default function DashboardPage({ onOpenStage, onOpenInstallments }: {
     overdue: 'جمع مبلغ قسط‌هایی که هنوز پرداختشان ثبت نشده و تاریخ سررسیدشان قبل از امروز است. مبلغ و تعداد قسط‌ها وضعیت لحظه‌ای‌اند و به بازهٔ گزارش وابسته نیستند.',
   };
   kpiExplanations.supplierPaid = 'جمع پرداخت‌های واقعی ثبت‌شده به تأمین‌کنندگان در بازهٔ انتخاب‌شده؛ بدهی ثبت‌شده‌ای که هنوز پرداخت نشده در این عدد وارد نمی‌شود.';
+  kpiExplanations.supplierDebt = 'ماندهٔ فعلی بدهی ثبت‌شده به تأمین‌کنندگان: مبلغ کل بدهی هر کالا منهای پرداخت‌های ثبت‌شدهٔ آن. برای نمایش دقیق، در بخش تسویه با تأمین‌کنندگان پیش از اولین پرداخت، فروشگاه و مبلغ کل بدهی را ثبت کنید. این عدد به بازهٔ گزارش وابسته نیست.';
   const kpis = [
     { label: 'پرونده‌های فعال', value: data ? faNumber(data.activeCases) : '—', helper: 'وضعیت همین لحظه', kind: 'cases', glyph: '▣' },
     { label: 'جفت لاستیک فروخته‌شده', value: data ? faNumber(data.totals.salesCount) : '—', helper: periodLabels[period], kind: 'sales', glyph: '↗' },
@@ -251,7 +254,10 @@ export default function DashboardPage({ onOpenStage, onOpenInstallments }: {
       { label: 'مبلغ وصول‌شده', value: data.totals.receivedAmount === null ? '—' : formatMoney(data.totals.receivedAmount), helper: `تومان · ${periodLabels[period]}`, kind: 'received', glyph: '✓' },
       { label: 'اقساط معوق', value: data.totals.overdueAmount === null ? '—' : formatMoney(data.totals.overdueAmount), helper: `تومان · وضعیت امروز · ${faNumber(data.totals.overdueCount || 0)} قسط`, kind: 'overdue', glyph: '!' },
     ] : []),
-    ...(data?.hasFinancialAccess ? [{ label: 'تسویه با تأمین‌کننده', value: data.totals.supplierPaidAmount === null ? '—' : formatMoney(data.totals.supplierPaidAmount), helper: `تومان · ${periodLabels[period]}`, kind: 'supplierPaid', glyph: '↔' }] : []),
+    ...(data?.hasFinancialAccess ? [
+      { label: 'تسویه با تأمین‌کننده', value: data.totals.supplierPaidAmount === null ? '—' : formatMoney(data.totals.supplierPaidAmount), helper: `تومان · ${periodLabels[period]}`, kind: 'supplierPaid', glyph: '↔' },
+      { label: 'بدهی به تأمین‌کننده', value: supplierDebtAmount === null ? '—' : formatMoney(supplierDebtAmount), helper: 'تومان · ماندهٔ فعلی', kind: 'supplierDebt', glyph: '−' },
+    ] : []),
   ];
 
   return <div className="page-stack dashboard-page">
@@ -312,7 +318,7 @@ export default function DashboardPage({ onOpenStage, onOpenInstallments }: {
       <div className="dash-section-head dash-chart-head"><div><h2>جریان نقدی</h2><p>خالص روزانهٔ وصولی منهای پرداخت به تأمین‌کننده · {periodLabels[cashflowPeriod]}</p></div><div className="dash-cashflow-controls"><div className="dash-segment" role="group" aria-label="بازهٔ نمودار جریان نقدی">
         {([['3m', '۳ ماه'], ['6m', '۶ ماه']] as [CashflowPeriod, string][]).map(([value, label]) => <button key={value} type="button" aria-pressed={cashflowPeriod === value} className={cashflowPeriod === value ? 'active' : ''} onClick={() => setCashflowPeriod(value)}>{label}</button>)}
       </div><div className="dash-cashflow-legend" aria-label="راهنمای خالص نقدینگی"><span className="positive"><i />خالص مثبت</span><span className="negative"><i />خالص منفی</span></div></div></div>
-      <div className="dash-cashflow-summary"><div><small>وصولی واقعی</small><strong>{cashflowReady ? `${formatMoney(cashflowReceived || '0')} تومان` : '—'}</strong></div><div><small>پرداخت به تأمین‌کننده</small><strong>{cashflowReady ? `${formatMoney(cashflowSupplierPaid || '0')} تومان` : '—'}</strong></div><div className={cashflowReady && cashflowNetValue < 0n ? 'negative' : 'positive'}><small>خالص نقدینگی</small><strong>{cashflowReady ? `${cashflowNetValue < 0n ? '−' : ''}${formatMoney(String(cashflowNetAbsolute))} تومان` : '—'}</strong></div></div>
+      <div className="dash-cashflow-summary"><div><small>وصولی واقعی</small><strong>{cashflowReady ? `${formatMoney(cashflowReceived || '0')} تومان` : '—'}</strong></div><div><small>پرداخت به تأمین‌کننده</small><strong>{cashflowReady ? `${formatMoney(cashflowSupplierPaid || '0')} تومان` : '—'}</strong></div><div className={cashflowReady && cashflowNetValue < 0n ? 'negative' : 'positive'}><small>خالص نقدینگی</small><strong>{cashflowReady ? `${cashflowNetValue < 0n ? '−' : ''}${formatMoney(String(cashflowNetAbsolute))} تومان` : '—'}</strong></div><div><small>بدهی فعلی به تأمین‌کننده</small><strong>{cashflowReady ? `${formatMoney(supplierDebtAmount || '0')} تومان` : '—'}</strong></div></div>
       {loading || (!cashflowReady && !error) ? <div className="dash-chart-loading"><LoadingIndicator label="در حال دریافت جریان نقدی…" compact /></div>
         : error ? <div className="dash-empty" role="alert">برای به‌روزرسانی جریان نقدی، دریافت داشبورد ناموفق بود.<button type="button" className="text-button" onClick={() => setRefreshSequence((current) => current + 1)}>تلاش دوباره</button></div>
           : <CashflowChart key={cashflowPeriod} data={data?.cashflow?.series || []} />}

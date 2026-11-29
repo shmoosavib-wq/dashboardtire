@@ -825,3 +825,4 @@ html[data-theme="dark"] .dossier-driver-head small,html[data-theme="dark"] .doss
   .driver-table .row-actions{display:grid;width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;justify-content:stretch}
   .driver-table .row-actions>.btn{width:100%;min-width:0;min-height:46px;padding-inline:8px;font-size:12px;white-space:normal;line-height:1.4}
 }
+.supplier-debt-readonly{display:flex;align-items:center;min-height:41px;padding:0 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface-soft,#f7f9fb);color:var(--ink);font-weight:700;font-variant-numeric:tabular-nums}.supplier-debt-hint{margin:0;color:var(--muted);font-size:10px;line-height:1.8}

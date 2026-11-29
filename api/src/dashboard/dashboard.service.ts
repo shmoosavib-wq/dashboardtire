@@ -370,6 +370,21 @@ export class DashboardService {
         }
       }
 
+      // Current supplier debt is a balance, so it must not be limited to the selected chart period.
+      const supplierProducts = await this.prisma.driverProduct.findMany({
+        where: { OR: [{ supplierPayable: { isNot: null } }, { supplierSettlements: { some: {} } }] },
+        select: {
+          supplierPayable: { select: { payableTotal: true } },
+          supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, payableTotalSnapshot: true } },
+        },
+      });
+      const supplierDebtAmount = supplierProducts.reduce((sum, product) => {
+        const lastSettlement = product.supplierSettlements.at(-1);
+        const payable = product.supplierPayable?.payableTotal ?? lastSettlement?.payableTotalSnapshot ?? 0n;
+        const paid = product.supplierSettlements.reduce((total, settlement) => total + settlement.amount, 0n);
+        return sum + (payable > paid ? payable - paid : 0n);
+      }, 0n);
+
       const rows = keys.map((key) => ({ ...buckets.get(key)!, labelKey: key }));
       const overdueAmount = unpaidOverdue._sum.amount || 0n;
       return {
@@ -384,6 +399,7 @@ export class DashboardService {
           salesAmount: String(salesAmount),
           receivedAmount: String(receivedAmount),
           supplierPaidAmount: String(supplierPaidAmount),
+          supplierDebtAmount: String(supplierDebtAmount),
           cashflowNet: String(receivedAmount - supplierPaidAmount),
           nextDueAmount: String(upcomingSummary._sum.amount || 0n),
           overdueAmount: String(overdueAmount),
@@ -398,6 +414,7 @@ export class DashboardService {
           totals: {
             receivedAmount: String(cashflowReceivedAmount),
             supplierPaidAmount: String(cashflowSupplierPaidAmount),
+            supplierDebtAmount: String(supplierDebtAmount),
             cashflowNet: String(cashflowReceivedAmount - cashflowSupplierPaidAmount),
           },
           series: cashflowKeys.map((key) => {
@@ -464,7 +481,7 @@ export class DashboardService {
       hasFinancialAccess: false,
       activeCases,
       stageCounts,
-      totals: { salesCount: rows.reduce((sum, row) => sum + row.salesCount, 0), salesAmount: null, receivedAmount: null, supplierPaidAmount: null, cashflowNet: null, nextDueAmount: null, overdueAmount: null, overdueCount: null, nextDueCount: null },
+      totals: { salesCount: rows.reduce((sum, row) => sum + row.salesCount, 0), salesAmount: null, receivedAmount: null, supplierPaidAmount: null, supplierDebtAmount: null, cashflowNet: null, nextDueAmount: null, overdueAmount: null, overdueCount: null, nextDueCount: null },
       series: rows.map((row) => ({ ...row, salesAmount: null, receivedAmount: null, supplierPaidAmount: null, cashflowNet: null, dueAmount: null })),
       dueItems: null,
       activity: activity.map((item) => ({ id: item.id, eventType: item.eventType, createdAt: item.createdAt,

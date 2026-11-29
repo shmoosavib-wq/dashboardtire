@@ -99,6 +99,7 @@ export class SupplierSettlementsService {
         orderBy: [{ driver: { fullName: 'asc' } }, { title: 'asc' }],
         include: {
           driver: { select: { id: true, fullName: true, mobile: true, archivedAt: true } },
+          supplierPayable: { select: { payableTotal: true, storeName: true } },
           supplierSettlements: {
             orderBy: { createdAt: 'asc' },
             include: { registeredBy: { select: { name: true } } },
@@ -111,7 +112,7 @@ export class SupplierSettlementsService {
     return {
       items: products.map((product) => {
         const snapshot = product.supplierSettlements.at(-1);
-        const payable = snapshot?.payableTotalSnapshot ?? null;
+        const payable = product.supplierPayable?.payableTotal ?? snapshot?.payableTotalSnapshot ?? null;
         const saleTotal = product.saleUnitPrice === null ? null : BigInt(product.saleUnitPrice) * BigInt(product.quantity);
         const paid = product.supplierSettlements.reduce((sum, entry) => sum + entry.amount, 0n);
         return {
@@ -121,6 +122,7 @@ export class SupplierSettlementsService {
           saleTotal: saleTotal === null ? null : String(saleTotal),
           saleUnitPrice: product.saleUnitPrice === null ? null : String(product.saleUnitPrice),
           payableTotal: payable === null ? null : String(payable),
+          supplierStoreName: product.supplierPayable?.storeName ?? snapshot?.storeName ?? null,
           paidTotal: String(paid),
           remaining: payable === null ? null : String(payable - paid),
           driver: product.driver,
@@ -152,12 +154,16 @@ export class SupplierSettlementsService {
       await tx.$queryRaw`SELECT "id" FROM "DriverProduct" WHERE "id" = ${productId}::uuid FOR UPDATE`;
       const product = await tx.driverProduct.findUnique({
         where: { id: productId },
-        include: { driver: { select: { id: true, currentStage: true, stageStatus: true } }, supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, storeName: true, productTitleSnapshot: true, quantitySnapshot: true, saleTotalSnapshot: true, payableTotalSnapshot: true } } },
+        include: { driver: { select: { id: true, currentStage: true, stageStatus: true } }, supplierPayable: { select: { payableTotal: true, storeName: true } }, supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, storeName: true, productTitleSnapshot: true, quantitySnapshot: true, saleTotalSnapshot: true, payableTotalSnapshot: true } } },
       });
       if (!product || (!settlementDriverStages.some((stage) => stage === product.driver.currentStage) && product.driver.stageStatus !== 'COMPLETED')) throw new NotFoundException('کالای تحویل‌شده پیدا نشد.');
       const snapshot = product.supplierSettlements.at(-1);
-      const payable = BigInt(positiveMoney(input.payableTotal, 'مبلغ کل بدهی به تأمین‌کننده'));
-      const storeName = nonEmptyText(snapshot?.storeName ?? input.storeName, 'نام فروشگاه');
+      const payable = product.supplierPayable?.payableTotal ?? snapshot?.payableTotalSnapshot ?? null;
+      if (payable === null) throw new BadRequestException('پیش از ثبت پرداخت، مبلغ بدهی و تأمین‌کننده را در «ثبت بدهی» ذخیره کنید.');
+      if (BigInt(positiveMoney(input.payableTotal, 'مبلغ کل بدهی به تأمین‌کننده')) !== payable) {
+        throw new BadRequestException('مبلغ بدهی تغییر کرده است؛ ابتدا آن را از گزینهٔ «ویرایش بدهی» ذخیره کنید.');
+      }
+      const storeName = nonEmptyText(product.supplierPayable?.storeName ?? snapshot?.storeName ?? input.storeName, 'نام فروشگاه');
       if (storeName.length > 120) throw new BadRequestException('نام فروشگاه نباید بیشتر از ۱۲۰ نویسه باشد.');
       if (!snapshot && !SUPPLIER_STORE_NAMES.includes(storeName as typeof SUPPLIER_STORE_NAMES[number])) {
         throw new BadRequestException('فروشگاه را از فهرست فروشگاه‌های مجاز انتخاب کنید.');
@@ -181,6 +187,11 @@ export class SupplierSettlementsService {
           registeredById: actor.id,
         },
         include: { registeredBy: { select: { name: true } } },
+      });
+      await tx.supplierPayable.upsert({
+        where: { productId },
+        create: { productId, payableTotal: payable, storeName, registeredById: actor.id },
+        update: { payableTotal: payable, storeName, registeredById: actor.id },
       });
       await tx.auditEvent.create({
         data: {
@@ -214,20 +225,25 @@ export class SupplierSettlementsService {
       await tx.$queryRaw`SELECT "id" FROM "DriverProduct" WHERE "id" = ${productId}::uuid FOR UPDATE`;
       const product = await tx.driverProduct.findUnique({
         where: { id: productId },
-        include: { driver: { select: { id: true, currentStage: true, stageStatus: true } }, supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, payableTotalSnapshot: true, storeName: true } } },
+        include: { driver: { select: { id: true, currentStage: true, stageStatus: true } }, supplierPayable: { select: { payableTotal: true, storeName: true } }, supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, payableTotalSnapshot: true, storeName: true } } },
       });
-      if (!product || (!settlementDriverStages.some((stage) => stage === product.driver.currentStage) && product.driver.stageStatus !== 'COMPLETED') || product.supplierSettlements.length === 0) throw new NotFoundException('تسویهٔ ثبت‌شده برای این کالا پیدا نشد.');
+      if (!product || (!settlementDriverStages.some((stage) => stage === product.driver.currentStage) && product.driver.stageStatus !== 'COMPLETED')) throw new NotFoundException('کالای تحویل‌شده پیدا نشد.');
       const paid = product.supplierSettlements.reduce((sum, entry) => sum + entry.amount, 0n);
       if (payable < paid) throw new BadRequestException('مبلغ کل بدهی نمی‌تواند از مجموع پرداخت‌های ثبت‌شده کمتر باشد.');
-      const previousPayable = product.supplierSettlements.at(-1)!.payableTotalSnapshot;
-      const previousStoreName = product.supplierSettlements.at(-1)!.storeName;
+      const previousPayable = product.supplierPayable?.payableTotal ?? product.supplierSettlements.at(-1)?.payableTotalSnapshot ?? null;
+      const previousStoreName = product.supplierPayable?.storeName ?? product.supplierSettlements.at(-1)?.storeName ?? null;
+      await tx.supplierPayable.upsert({
+        where: { productId },
+        create: { productId, payableTotal: payable, storeName, registeredById: actor.id },
+        update: { payableTotal: payable, storeName, registeredById: actor.id },
+      });
       await tx.supplierSettlementRecord.updateMany({ where: { productId }, data: { payableTotalSnapshot: payable, storeName } });
       await tx.auditEvent.create({
         data: {
           driverId: product.driver.id,
           actorId: actor.id,
           eventType: 'SUPPLIER_DEBT_UPDATED',
-          details: { productId, previousPayable: String(previousPayable), payable: String(payable), paid: String(paid), previousStoreName, storeName },
+          details: { productId, previousPayable: previousPayable === null ? null : String(previousPayable), payable: String(payable), paid: String(paid), previousStoreName, storeName },
         },
       });
       return { productId, payableTotal: String(payable), paidTotal: String(paid), remaining: String(payable - paid) };

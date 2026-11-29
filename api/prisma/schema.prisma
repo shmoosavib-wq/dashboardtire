@@ -52,6 +52,7 @@ model User {
   archived     Driver[]    @relation("DriverArchiver")
   paidInstallments DriverInstallment[] @relation("InstallmentPaidBy")
   supplierSettlements SupplierSettlementRecord[] @relation("SupplierSettlementRegisteredBy")
+  supplierPayables SupplierPayable[] @relation("SupplierPayableRegisteredBy")
 }
 
 model Session {
@@ -139,6 +140,7 @@ model DriverProduct {
   updatedAt     DateTime @updatedAt
   driver        Driver   @relation(fields: [driverId], references: [id], onDelete: Cascade)
   supplierSettlements SupplierSettlementRecord[]
+  supplierPayable SupplierPayable?
 
   @@index([driverId])
 }
@@ -160,6 +162,20 @@ model SupplierSettlementRecord {
 
   @@index([productId, settledAt])
   @@index([settledAt])
+}
+
+model SupplierPayable {
+  id             String        @id @default(uuid()) @db.Uuid
+  productId      String        @unique @db.Uuid
+  payableTotal   BigInt
+  storeName      String
+  registeredById String        @db.Uuid
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  product        DriverProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  registeredBy   User          @relation("SupplierPayableRegisteredBy", fields: [registeredById], references: [id], onDelete: Restrict)
+
+  @@index([registeredById, updatedAt])
 }
 
 model StoreSettlement {

@@ -7,7 +7,7 @@ import type { Driver } from './model';
 
 type Settlement = { id: string; storeName: string; amount: string; settledAt: string; registeredAt: string; registeredBy: { name: string } };
 type SupplierProduct = {
-  id: string; title: string; quantity: number; saleUnitPrice: string | null; saleTotal: string | null; payableTotal: string | null;
+  id: string; title: string; quantity: number; saleUnitPrice: string | null; saleTotal: string | null; payableTotal: string | null; supplierStoreName: string | null;
   paidTotal: string; remaining: string | null;
   driver: { id: string; fullName: string; mobile: string; archivedAt: string | null };
   settlements: Settlement[];
@@ -87,7 +87,7 @@ function RecordSettlementModal({ product, debtOnly, onClose, onSaved }: {
   product: SupplierProduct; debtOnly: boolean; onClose: () => void; onSaved: (message: string) => Promise<void>;
 }) {
   const firstSettlement = product.payableTotal === null;
-  const [storeName, setStoreName] = useState(product.settlements.at(-1)?.storeName ?? '');
+  const [storeName, setStoreName] = useState(product.supplierStoreName ?? product.settlements.at(-1)?.storeName ?? '');
   const [payableTotal, setPayableTotal] = useState(product.payableTotal ?? '');
   const [amount, setAmount] = useState('');
   const [settledAt, setSettledAt] = useState('');
@@ -121,7 +121,7 @@ function RecordSettlementModal({ product, debtOnly, onClose, onSaved }: {
 
   return <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}>
     <section className="modal compact-modal supplier-settlement-modal" role="dialog" aria-modal="true" aria-labelledby="supplier-settlement-title">
-      <div className="modal-head"><div><div className="eyebrow">{debtOnly ? 'اصلاح اطلاعات بدهی' : 'ثبت پرداخت به تأمین‌کننده'}</div><h2 id="supplier-settlement-title">{debtOnly ? 'ویرایش مبلغ کل بدهی' : 'ثبت تسویهٔ کالا'}</h2><p>{product.title} · {product.driver.fullName}</p></div><button type="button" className="icon-button" onClick={onClose} disabled={busy} aria-label="بستن">×</button></div>
+      <div className="modal-head"><div><div className="eyebrow">{debtOnly ? (firstSettlement ? 'ثبت تعهد تأمین‌کننده' : 'اصلاح اطلاعات بدهی') : 'ثبت پرداخت به تأمین‌کننده'}</div><h2 id="supplier-settlement-title">{debtOnly ? (firstSettlement ? 'ثبت بدهی تأمین‌کننده' : 'ویرایش بدهی') : 'ثبت تسویهٔ کالا'}</h2><p>{product.title} · {product.driver.fullName}</p></div><button type="button" className="icon-button" onClick={onClose} disabled={busy} aria-label="بستن">×</button></div>
       <div className="supplier-settlement-context"><span>مبلغ فروش به راننده</span><b>{product.saleTotal === null ? 'ثبت نشده' : `${formatMoney(product.saleTotal)} تومان`}</b>{!firstSettlement && <><span>پرداخت‌شده تا امروز</span><b>{formatMoney(product.paidTotal)} تومان</b></>}</div>
       <form onSubmit={(event) => void submit(event)}>
         {(debtOnly || firstSettlement) && <label className="field">فروشگاه / تأمین‌کننده
@@ -130,17 +130,18 @@ function RecordSettlementModal({ product, debtOnly, onClose, onSaved }: {
             {supplierStores.map((store) => <option key={store} value={store}>{store}</option>)}
           </select>
         </label>}
-        <label className="field">مبلغ کل بدهی به تأمین‌کننده (تومان)
+        {debtOnly ? <label className="field">مبلغ کل بدهی به تأمین‌کننده (تومان)
           <input required inputMode="numeric" value={payableTotal ? faDigits(formatMoney(payableTotal)) : ''} onChange={(event) => setPayableTotal(normalizeIntegerInput(event.target.value))} placeholder="مبلغ کل بدهی" />
           <small>پرداخت‌شده: {formatMoney(product.paidTotal)} تومان · مانده: {formatMoney(String(remaining))} تومان</small>
-        </label>
+        </label> : <div className="field"><span>بدهی ثبت‌شده به تأمین‌کننده</span><div className="supplier-debt-readonly">{formatMoney(product.payableTotal ?? '0')} تومان</div><small>پرداخت‌شده: {formatMoney(product.paidTotal)} تومان · مانده: {formatMoney(String(remaining))} تومان</small></div>}
         {!debtOnly && <label className="field">مبلغ پرداخت این نوبت (تومان)
           <input required inputMode="numeric" value={amount ? faDigits(formatMoney(amount)) : ''} onChange={(event) => setAmount(normalizeIntegerInput(event.target.value))} placeholder="مبلغ پرداخت‌شده" />
           <small>حداکثر مبلغ قابل ثبت: {formatMoney(remaining)} تومان</small>
         </label>}
         {!debtOnly && <div className="field"><span>تاریخ پرداخت</span><PersianDatePicker value={settledAt} onChange={setSettledAt} disabled={busy} /></div>}
         {error && <div className="alert error" role="alert">{error}</div>}
-        <div className="modal-actions"><button type="button" className="btn" onClick={onClose} disabled={busy}>انصراف</button><button type="submit" className="btn primary" disabled={busy}>{busy ? 'در حال ثبت…' : debtOnly ? 'ذخیره مبلغ بدهی' : 'ثبت پرداخت'}</button></div>
+        {debtOnly && firstSettlement && <p className="supplier-debt-hint">این مبلغ به‌عنوان بدهی ثبت می‌شود و هیچ پرداختی در سابقهٔ تسویه درج نمی‌کند.</p>}
+        <div className="modal-actions"><button type="button" className="btn" onClick={onClose} disabled={busy}>انصراف</button><button type="submit" className="btn primary" disabled={busy}>{busy ? 'در حال ثبت…' : debtOnly ? firstSettlement ? 'ثبت بدهی' : 'ذخیره بدهی' : 'ثبت پرداخت'}</button></div>
       </form>
     </section>
   </div>;
@@ -185,7 +186,7 @@ export default function SupplierSettlementsPage({ notify }: { notify: (message: 
   }
 
   return <div className="page-stack supplier-settlements-page">
-    <div className="page-heading"><div><div className="eyebrow">حساب‌های خرید نهایی‌شده</div><h1>تسویه با تأمین‌کنندگان</h1><p>در اولین ثبت پرداخت، فروشگاه و مبلغ کل بدهی را مشخص کنید؛ برای اصلاحشان از «ویرایش فروشگاه و بدهی» استفاده کنید.</p></div><button type="button" className="btn primary" onClick={() => setAddProductOpen(true)}>افزودن قلم خرید</button></div>
+    <div className="page-heading"><div><div className="eyebrow">حساب‌های خرید نهایی‌شده</div><h1>تسویه با تأمین‌کنندگان</h1><p>فروشگاه و مبلغ بدهی را می‌توانید پیش از پرداخت ثبت کنید؛ با این کار ماندهٔ بدهی در داشبورد هم نمایش داده می‌شود.</p></div><button type="button" className="btn primary" onClick={() => setAddProductOpen(true)}>افزودن قلم خرید</button></div>
     {error && <div className="alert error" role="alert">{error}<button type="button" className="text-button" onClick={() => void load()}>تلاش دوباره</button></div>}
     {loading ? <LoadingIndicator label="در حال دریافت کالاهای تحویل‌شده…" /> : !result.items.length ? <div className="empty-state"><b>هنوز کالای تحویل‌شده‌ای برای تسویه ثبت نشده است.</b><span>از «افزودن قلم خرید» برای ثبت دستی کالای پرونده‌های قدیمی استفاده کنید.</span></div> : <>
       <div className="table-wrap supplier-settlement-table-wrap"><table className="data-table mobile-card-table supplier-settlement-table">
@@ -195,10 +196,10 @@ export default function SupplierSettlementsPage({ notify }: { notify: (message: 
           <td data-label="کالا"><b>{product.title}</b><small className="supplier-product-quantity">{faNumber(product.quantity)} عدد</small></td>
           <td data-label="راننده"><b>{product.driver.fullName}</b><small className="supplier-product-quantity">{faDigits(product.driver.mobile)}{product.driver.archivedAt ? ' · آرشیو' : ''}</small></td>
           <td data-label="مبلغ فروش">{product.saleTotal === null ? 'ثبت نشده' : `${formatMoney(product.saleTotal)} تومان`}</td>
-          <td data-label="فروشگاه / تأمین‌کننده">{product.payableTotal === null ? '—' : product.settlements.at(-1)?.storeName ?? '—'}</td>
+          <td data-label="فروشگاه / تأمین‌کننده">{product.supplierStoreName ?? '—'}</td>
           <td data-label="بدهی تأمین‌کننده">{product.payableTotal === null ? '—' : `${formatMoney(product.payableTotal)} تومان`}</td>
           <td data-label="پرداخت‌شده">{product.payableTotal === null ? '—' : `${formatMoney(product.paidTotal)} تومان`}</td>
-          <td data-label="اقدام"><div className="supplier-settlement-actions"><button type="button" className="btn small" onClick={() => setEditingProduct(product)}>ویرایش کالا</button><button type="button" className="btn small primary" disabled={product.remaining !== null && BigInt(product.remaining) <= 0n} onClick={() => { setDebtOnly(false); setSelectedProduct(product); }}>{product.payableTotal === null || (product.remaining !== null && BigInt(product.remaining) > 0n) ? 'ثبت پرداخت' : 'تسویه کامل'}</button>
+          <td data-label="اقدام"><div className="supplier-settlement-actions"><button type="button" className="btn small" onClick={() => setEditingProduct(product)}>ویرایش کالا</button><button type="button" className="btn small primary" disabled={product.payableTotal !== null && product.remaining !== null && BigInt(product.remaining) <= 0n} onClick={() => { setDebtOnly(product.payableTotal === null); setSelectedProduct(product); }}>{product.payableTotal === null ? 'ثبت بدهی' : product.remaining !== null && BigInt(product.remaining) > 0n ? 'ثبت پرداخت' : 'تسویه کامل'}</button>
             {product.payableTotal !== null && <button type="button" className="btn small" onClick={() => { setDebtOnly(true); setSelectedProduct(product); }}>ویرایش بدهی</button>}</div>
             {product.settlements.length > 0 && <details className="supplier-payment-history"><summary>{faNumber(product.settlements.length)} پرداخت ثبت‌شده</summary><div>{product.settlements.map((settlement) => <p key={settlement.id}><b>{settlement.storeName}</b><span>{formatMoney(settlement.amount)} تومان · {displayDate(settlement.settledAt)}</span><small>ثبت‌کننده: {settlement.registeredBy.name}</small></p>)}</div></details>}
           </td>
