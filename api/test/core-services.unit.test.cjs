@@ -128,13 +128,14 @@ test('credit review accepts zero trips and transport payments and submits them f
     action: 'SUBMIT_CREDIT',
     payload: {
       sababarTrips: String.fromCharCode(0x06f0), transportPayments: '0', lastWaybillDate: '2026-11-10',
-      bankRank: 'A', suggestedLimit: '1000000',
+      bankRank: 'A', suggestedLimit: '0',
     },
   }, actor('sales', 'SALES_OPERATIONS'));
 
   assert.equal(result.stageStatus, 'AWAITING_CREDIT_APPROVAL');
   assert.equal(submittedPayload.sababarTrips, String.fromCharCode(0x06f0));
   assert.equal(submittedPayload.transportPayments, '0');
+  assert.equal(submittedPayload.suggestedLimit, '0');
 });
 
 test('finance confirmation creates three monthly installments from the remaining sale amount', async () => {

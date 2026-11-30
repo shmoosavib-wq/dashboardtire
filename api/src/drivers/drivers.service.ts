@@ -562,7 +562,7 @@ export class DriversService {
         nonNegativeInteger(payload.transportPayments, 'تعداد پرداخت ترنسپورت');
         nonEmptyText(payload.lastWaybillDate, 'تاریخ آخرین بارنامه');
         nonEmptyText(payload.bankRank, 'رتبه اعتباری');
-        positiveMoney(payload.suggestedLimit, 'سقف پیشنهادی');
+        nonNegativeInteger(payload.suggestedLimit, 'سقف پیشنهادی', Number.MAX_SAFE_INTEGER);
         nextStatus = 'AWAITING_CREDIT_APPROVAL';
         break;
       case 'APPROVE_CREDIT':
