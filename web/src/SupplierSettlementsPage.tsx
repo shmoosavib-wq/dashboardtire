@@ -147,7 +147,7 @@ function RecordSettlementModal({ product, debtOnly, onClose, onSaved }: {
   </div>;
 }
 
-export default function SupplierSettlementsPage({ notify }: { notify: (message: string) => void }) {
+export default function SupplierSettlementsPage({ notify, onOpenDossier }: { notify: (message: string) => void; onOpenDossier: (driverId: string) => void }) {
   const [result, setResult] = useState<ProductPage>({ items: [], total: 0, page: 1, pageSize: 10, totalPages: 0 });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -194,7 +194,7 @@ export default function SupplierSettlementsPage({ notify }: { notify: (message: 
         <tbody>{result.items.map((product, index) => <tr key={product.id}>
           <td className="row-number" data-label="ردیف">{faNumber((page - 1) * pageSize + index + 1)}</td>
           <td data-label="کالا"><b>{product.title}</b><small className="supplier-product-quantity">{faNumber(product.quantity)} عدد</small></td>
-          <td data-label="راننده"><b>{product.driver.fullName}</b><small className="supplier-product-quantity">{faDigits(product.driver.mobile)}{product.driver.archivedAt ? ' · آرشیو' : ''}</small></td>
+          <td data-label="راننده"><button type="button" className="supplier-driver-link" onClick={() => onOpenDossier(product.driver.id)} aria-label={`مشاهدهٔ پروندهٔ ${product.driver.fullName}`}>{product.driver.fullName}</button><small className="supplier-product-quantity">{faDigits(product.driver.mobile)}{product.driver.archivedAt ? ' · آرشیو' : ''}</small></td>
           <td data-label="مبلغ فروش">{product.saleTotal === null ? 'ثبت نشده' : `${formatMoney(product.saleTotal)} تومان`}</td>
           <td data-label="فروشگاه / تأمین‌کننده">{product.supplierStoreName ?? '—'}</td>
           <td data-label="بدهی تأمین‌کننده">{product.payableTotal === null ? '—' : `${formatMoney(product.payableTotal)} تومان`}</td>
