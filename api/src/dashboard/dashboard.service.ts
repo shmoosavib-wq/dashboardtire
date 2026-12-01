@@ -183,21 +183,7 @@ export class DashboardService {
       let salesAmount = 0n;
       let initialReceived = 0n;
       let cashflowInitialReceived = 0n;
-      for (const event of confirmations) {
-        if (!event.driverId || firstConfirmationByDriver.has(event.driverId)) continue;
-        firstConfirmationByDriver.add(event.driverId);
-        const details = asObject(event.details);
-        const payload = asObject(event.driver?.drafts[0]?.payload);
-        const paymentKey = typeof details.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(details.paymentDate)
-          ? details.paymentDate : typeof payload.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.paymentDate)
-            ? payload.paymentDate : dateKey(event.createdAt);
-        if ((paymentKey >= firstDay && paymentKey < endExclusive) ||
-          (cashflowFirstDay && paymentKey >= cashflowFirstDay && paymentKey < endExclusive)) {
-          relevantConfirmations.push(event);
-        }
-      }
-
-      const confirmedDriverIds = [...new Set(relevantConfirmations.map((event) => event.driverId).filter((id): id is string => !!id))];
+      const confirmedDriverIds = [...new Set(confirmations.map((event) => event.driverId).filter((id): id is string => !!id))];
       const financialCorrections = confirmedDriverIds.length ? await this.prisma.auditEvent.findMany({
         where: { eventType: 'FINANCIAL_PRODUCT_CORRECTED', driverId: { in: confirmedDriverIds } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -209,19 +195,37 @@ export class DashboardService {
           latestCorrectionByDriver.set(correction.driverId, asObject(correction.details));
         }
       }
+      for (const event of confirmations) {
+        if (!event.driverId || firstConfirmationByDriver.has(event.driverId)) continue;
+        firstConfirmationByDriver.add(event.driverId);
+        const details = asObject(event.details);
+        const payload = asObject(event.driver?.drafts[0]?.payload);
+        const correction = latestCorrectionByDriver.get(event.driverId);
+        const correctedDate = correction?.paymentDate;
+        const paymentKey = typeof correctedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(correctedDate)
+          ? correctedDate : typeof details.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(details.paymentDate)
+            ? details.paymentDate : typeof payload.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.paymentDate)
+              ? payload.paymentDate : dateKey(event.createdAt);
+        if ((paymentKey >= firstDay && paymentKey < endExclusive) ||
+          (cashflowFirstDay && paymentKey >= cashflowFirstDay && paymentKey < endExclusive)) {
+          relevantConfirmations.push(event);
+        }
+      }
       for (const event of relevantConfirmations) {
         if (!event.driverId) continue;
         const details = asObject(event.details);
         const payload = asObject(event.driver?.drafts[0]?.payload);
-        const paymentKey = typeof details.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(details.paymentDate)
-          ? details.paymentDate : typeof payload.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.paymentDate)
-            ? payload.paymentDate : dateKey(event.createdAt);
-        const payment = asAmount(details.initialPaymentAmount) ?? asAmount(payload.paymentAmount) ?? 0n;
+        const correction = latestCorrectionByDriver.get(event.driverId);
+        const correctedDate = correction?.paymentDate;
+        const paymentKey = typeof correctedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(correctedDate)
+          ? correctedDate : typeof details.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(details.paymentDate)
+            ? details.paymentDate : typeof payload.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.paymentDate)
+              ? payload.paymentDate : dateKey(event.createdAt);
+        const payment = asAmount(correction?.initialPaymentAmount) ?? asAmount(details.initialPaymentAmount) ?? asAmount(payload.paymentAmount) ?? 0n;
         if (paymentKey >= firstDay && paymentKey < endExclusive) {
           const key = granularity === 'daily' ? paymentKey : monthKey(paymentKey);
           const bucket = buckets.get(key);
           if (bucket) {
-            const correction = latestCorrectionByDriver.get(event.driverId);
             const sale = asAmount(correction?.saleAmount) ?? asAmount(details.saleAmount) ?? readSaleAmount(payload, event.driver?.products || []);
             const pairsSold = typeof correction?.soldPairs === 'number' && Number.isSafeInteger(correction.soldPairs) && correction.soldPairs >= 0
               ? correction.soldPairs : readConfirmedSaleQuantity(details, payload, event.driver?.products || []);

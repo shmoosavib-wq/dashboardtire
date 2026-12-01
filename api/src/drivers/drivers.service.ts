@@ -407,6 +407,7 @@ export class DriversService {
           && changedKeys.some((key) => ['products', 'paymentAmount', 'paymentDate'].includes(key));
         let recalculatedInstallments: ReturnType<typeof buildInstallmentRows> | null = null;
         let priorInstallmentTotal = 0n;
+        let preservedPaidInstallmentTotal = 0n;
         if (installmentInputsChanged) {
           const existingInstallments = await tx.driverInstallment.findMany({
             where: { driverId: id },
@@ -430,6 +431,7 @@ export class DriversService {
             const schedule = buildInstallmentRows(id, merged.paymentAmount, merged.paymentDate, products);
             const scheduleTotal = schedule.reduce((sum, installment) => sum + installment.amount, 0n);
             const paidTotal = existingInstallments.reduce((sum, installment) => sum + (installment.paidAt ? installment.amount : 0n), 0n);
+            preservedPaidInstallmentTotal = paidTotal;
             const unpaid = existingInstallments.filter((installment) => !installment.paidAt);
             if (paidTotal > scheduleTotal) throw new ConflictException('مجموع اقساط پرداخت‌شده از ماندهٔ جدید بیشتر است؛ اصلاح قیمت با حفظ پرداخت‌های قبلی ممکن نیست.');
             if (unpaid.length) {
@@ -437,11 +439,14 @@ export class DriversService {
               if (remaining < BigInt(unpaid.length)) throw new BadRequestException('ماندهٔ جدید برای تعداد اقساط پرداخت‌نشده کافی نیست.');
               const base = remaining / BigInt(unpaid.length);
               const remainder = remaining % BigInt(unpaid.length);
+              const scheduledByNumber = new Map(schedule.map((installment) => [installment.number, installment]));
               recalculatedInstallments = unpaid.map((installment, index) => ({
                 driverId: id,
                 number: installment.number,
                 amount: base + (index === unpaid.length - 1 ? remainder : 0n),
-                dueAt: installment.dueAt,
+                dueAt: changedKeys.includes('paymentDate')
+                  ? scheduledByNumber.get(installment.number)?.dueAt ?? installment.dueAt
+                  : installment.dueAt,
               }));
             } else {
               recalculatedInstallments = [];
@@ -482,8 +487,29 @@ export class DriversService {
           const removed = existingProducts.slice(corrected.length);
           if (removed.length) await tx.driverProduct.deleteMany({ where: { id: { in: removed.map((product) => product.id) } } });
           await tx.driver.update({ where: { id }, data: { productHint: corrected.map((product) => product.title).join('، ').slice(0, 160) } });
-          const saleAmount = corrected.reduce((sum, product) => sum + BigInt(product.quantity) * BigInt(product.saleUnitPrice), 0n);
-          await tx.auditEvent.create({ data: { driverId: id, actorId: actor.id, eventType: 'FINANCIAL_PRODUCT_CORRECTED', details: { saleAmount: String(saleAmount), soldPairs: corrected.reduce((sum, product) => sum + product.quantity, 0) } } });
+        }
+        if (input.stage === 'PROFORMA_PAYMENT_RESERVATION'
+          && changedKeys.some((key) => ['products', 'paymentAmount', 'paymentDate'].includes(key))) {
+          const savedProducts = productsToPersist ?? await tx.driverProduct.findMany({
+            where: { driverId: id }, select: { quantity: true, saleUnitPrice: true },
+          });
+          const corrected = savedProducts.length || !Array.isArray(merged.products)
+            ? savedProducts
+            : this.cleanProducts(merged.products).map((product) => ({ quantity: product.quantity, saleUnitPrice: BigInt(product.saleUnitPrice) }));
+          const saleAmount = corrected.reduce((sum, product) => sum + BigInt(product.quantity) * BigInt(product.saleUnitPrice || 0), 0n);
+          await tx.auditEvent.create({
+            data: {
+              driverId: id,
+              actorId: actor.id,
+              eventType: 'FINANCIAL_PRODUCT_CORRECTED',
+              details: {
+                saleAmount: String(saleAmount),
+                soldPairs: corrected.reduce((sum, product) => sum + product.quantity, 0),
+                initialPaymentAmount: String(merged.paymentAmount ?? ''),
+                paymentDate: typeof merged.paymentDate === 'string' ? merged.paymentDate : null,
+              },
+            },
+          });
         }
         if (recalculatedInstallments) {
           await tx.driverInstallment.deleteMany({ where: { driverId: id, paidAt: null } });
@@ -509,7 +535,7 @@ export class DriversService {
               eventType: 'INSTALLMENT_PLAN_RECALCULATED',
               details: {
                 previousTotal: String(priorInstallmentTotal),
-                newTotal: String(nextTotal),
+                newTotal: String(preservedPaidInstallmentTotal + nextTotal),
                 count: recalculatedInstallments.length,
                 reason: changedKeys.filter((key) => ['products', 'paymentAmount', 'paymentDate'].includes(key)),
               },

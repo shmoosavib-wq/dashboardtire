@@ -41,6 +41,34 @@ test('dashboard sales count represents tire pairs sold, not confirmed driver cas
   assert.equal(result.series.reduce((sum, day) => sum + day.salesCount, 0), 7);
 });
 
+test('dashboard uses corrected proforma price and initial payment snapshots', async () => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const dashboard = new DashboardService({
+    driver: { count: async () => 1, groupBy: async () => [] },
+    $queryRaw: async () => [{ id: 'event-1' }],
+    auditEvent: {
+      findMany: async (args) => args.where.id?.in?.includes('event-1') ? [{
+        driverId: 'driver-1', createdAt: new Date(), details: { paymentDate: today, initialPaymentAmount: '50000', saleAmount: '200000', soldPairs: 1 },
+        driver: { drafts: [{ payload: { paymentAmount: '50000', paymentDate: today } }], products: [{ quantity: 1, saleUnitPrice: 200000n }] },
+      }] : args.where.eventType === 'FINANCIAL_PRODUCT_CORRECTED' ? [{
+        driverId: 'driver-1', details: { saleAmount: '500000', soldPairs: 2, initialPaymentAmount: '125000', paymentDate: today },
+      }] : [],
+    },
+    stageDraft: { findMany: async () => [] },
+    driverInstallment: {
+      findMany: async () => [],
+      aggregate: async () => ({ _sum: { amount: 0n }, _count: { _all: 0 } }),
+    },
+    supplierSettlementRecord: { findMany: async () => [] },
+    driverProduct: { findMany: async () => [] },
+  });
+
+  const result = await dashboard.summary('30d', 'daily', actor('finance', 'LEGAL_FINANCE'));
+  assert.equal(result.totals.salesCount, 2);
+  assert.equal(result.totals.salesAmount, '500000');
+  assert.equal(result.totals.receivedAmount, '125000');
+});
+
 test('driver search normalizes Arabic and Persian letters and digits before querying', async () => {
   let searchQuery;
   let listQuery;
@@ -69,6 +97,7 @@ test('historical delivery cases with confirmed payment appear in installments wi
         }];
       },
     },
+    auditEvent: { findMany: async () => [] },
   });
 
   const rows = await service.listInstallments(actor('finance', 'LEGAL_FINANCE'));
@@ -320,7 +349,7 @@ test('previous-stage correction requires a saved draft and remains available on 
   assert.equal(completedAudit.details.currentStage, 'COMPLETED');
 });
 
-test('editing confirmed initial payment recalculates unpaid installments in the same transaction', async () => {
+test('editing a confirmed proforma updates finance snapshot and redistributes unpaid installments and dates', async () => {
   const driver = { id: 'driver-1', archivedAt: null, currentStage: 'COMPLETED' };
   const storedDraft = {
     id: 'proforma-draft',
@@ -333,6 +362,7 @@ test('editing confirmed initial payment recalculates unpaid installments in the 
   let replacementRows;
   let deletedRows;
   const audits = [];
+  const originalDueDate = new Date('2026-11-14T12:00:00.000Z');
   const tx = {
     stageDraft: {
       findUnique: async () => storedDraft,
@@ -340,11 +370,16 @@ test('editing confirmed initial payment recalculates unpaid installments in the 
       findUniqueOrThrow: async () => ({ ...storedDraft, version: 4 }),
     },
     driverInstallment: {
-      findMany: async () => [154000000n, 154000000n, 154000000n].map((amount) => ({ amount, paidAt: null })),
-      deleteMany: async (args) => { deletedRows = args; return { count: 3 }; },
+      findMany: async () => [
+        { id: 'paid', number: 1, amount: 154000000n, paidAt: new Date('2026-11-14T12:00:00.000Z'), dueAt: originalDueDate, paidById: 'finance' },
+        { id: 'unpaid-2', number: 2, amount: 154000000n, paidAt: null, dueAt: new Date('2026-12-14T12:00:00.000Z'), paidById: null },
+        { id: 'unpaid-3', number: 3, amount: 154000000n, paidAt: null, dueAt: new Date('2027-01-14T12:00:00.000Z'), paidById: null },
+      ],
+      deleteMany: async (args) => { deletedRows = args; return { count: 2 }; },
       createMany: async ({ data }) => { replacementRows = data; return { count: data.length }; },
     },
-    driverProduct: { findMany: async () => [] },
+    driverProduct: { findMany: async () => [{ quantity: 2, saleUnitPrice: 264000000n }] },
+    driver: { update: async () => undefined },
     auditEvent: { create: async ({ data }) => audits.push(data) },
   };
   const service = new DriversService({
@@ -353,11 +388,18 @@ test('editing confirmed initial payment recalculates unpaid installments in the 
   });
 
   await service.saveDraft('driver-1', {
-    stage: 'PROFORMA_PAYMENT_RESERVATION', payload: { paymentAmount: '132000000' },
+    stage: 'PROFORMA_PAYMENT_RESERVATION', payload: { paymentAmount: '132000000', paymentDate: '2026-11-14' },
   }, actor('finance', 'LEGAL_FINANCE'));
 
   assert.deepEqual(deletedRows, { where: { driverId: 'driver-1', paidAt: null } });
-  assert.deepEqual(replacementRows.map(({ amount }) => amount), [132000000n, 132000000n, 132000000n]);
+  assert.deepEqual(replacementRows.map(({ amount }) => amount), [121000000n, 121000000n]);
+  assert.deepEqual(replacementRows.map(({ number }) => number), [2, 3]);
+  assert.notEqual(replacementRows[0].dueAt.toISOString(), originalDueDate.toISOString());
+  assert.ok(replacementRows.every(({ dueAt }) => dueAt instanceof Date));
+  const correction = audits.find((event) => event.eventType === 'FINANCIAL_PRODUCT_CORRECTED');
+  assert.deepEqual(correction.details, {
+    saleAmount: '528000000', soldPairs: 2, initialPaymentAmount: '132000000', paymentDate: '2026-11-14',
+  });
   assert.ok(audits.some((event) => event.eventType === 'INSTALLMENT_PLAN_RECALCULATED'
     && event.details.previousTotal === '462000000'
     && event.details.newTotal === '396000000'));
