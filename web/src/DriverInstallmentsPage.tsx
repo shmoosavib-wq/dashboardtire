@@ -3,11 +3,12 @@ import { api, asciiDigits, displayDate, faDigits, faNumber, formatMoney, jsonBod
 import LoadingIndicator from './LoadingIndicator';
 import PersianDatePicker from './driver-panel/PersianDatePicker';
 import TablePagination from './TablePagination';
+import { sortInstallmentCases, type InstallmentSort } from './installment-sorting';
 
 type Installment = { id: string; number: number; amount: string; dueAt: string; paidAt: string | null; paidBy: { id: string; name: string } | null };
 type ContactAttempt = { id: string; note: string; createdAt: string; actorName: string; installmentNumbers: number[] };
 type InstallmentDriver = {
-  id: string; fullName: string; mobile: string; archivedAt: string | null;
+  id: string; fullName: string; mobile: string; archivedAt: string | null; createdAt: string;
   purchaseId: string; purchaseSequence: number; purchaseLabel?: string;
   initialPaymentAmount: string | null; initialPaymentDate: string | null;
   needsPlan: boolean;
@@ -16,7 +17,6 @@ type InstallmentDriver = {
   installments: Installment[];
 };
 type Filter = 'all' | 'unpaid' | 'paid';
-type InstallmentSort = 'oldest' | 'newest';
 
 function tehranToday() {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -152,7 +152,7 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
   const [loadError, setLoadError] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
-  const [sortBy, setSortBy] = useState<InstallmentSort>('oldest');
+  const [sortBy, setSortBy] = useState<InstallmentSort>('nearestDue');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -185,19 +185,13 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
 
   const filteredDrivers = useMemo(() => {
     const term = normalizeSearchText(search);
-    return drivers.filter((driver) => {
+    const filtered = drivers.filter((driver) => {
       const matchesSearch = !term || normalizeSearchText(driver.fullName).includes(term) || normalizeSearchText(driver.mobile).includes(term) || driver.products.some((item) => normalizeSearchText(item.title).includes(term));
       const hasUnpaid = driver.installments.some((item) => !item.paidAt);
       const allPaid = driver.installments.length > 0 && driver.installments.every((item) => item.paidAt);
       return matchesSearch && (filter === 'all' || (filter === 'unpaid' && hasUnpaid) || (filter === 'paid' && allPaid));
-    }).sort((left, right) => {
-      const leftDue = nextUnpaidInstallment(left);
-      const rightDue = nextUnpaidInstallment(right);
-      if (!leftDue) return rightDue ? 1 : left.fullName.localeCompare(right.fullName, 'fa');
-      if (!rightDue) return -1;
-      const comparison = isoDate(leftDue.dueAt).localeCompare(isoDate(rightDue.dueAt));
-      return (sortBy === 'newest' ? -comparison : comparison) || left.fullName.localeCompare(right.fullName, 'fa');
     });
+    return sortInstallmentCases(filtered, sortBy);
   }, [drivers, filter, search, sortBy]);
 
   useEffect(() => { setPage(1); }, [filter, search, sortBy]);
@@ -258,7 +252,7 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
           ['all', 'همه', counts.all], ['unpaid', 'پرداخت‌نشده', counts.unpaid], ['paid', 'پرداخت‌شده', counts.paid],
         ] as [Filter, string, number][]).map(([id, label, count]) => <button key={id} type="button" role="tab" aria-selected={filter === id} className={filter === id ? 'installment-filter active' : 'installment-filter'} onClick={() => setFilter(id)}>{label}<span>{faNumber(count)}</span></button>)}
       </div>
-      <label className="installment-sort"><span>مرتب‌سازی سررسید</span><select value={sortBy} onChange={(event) => setSortBy(event.target.value as InstallmentSort)}><option value="oldest">قدیمی‌ترین سررسید</option><option value="newest">جدیدترین سررسید</option></select></label>
+      <label className="installment-sort"><span>مرتب‌سازی</span><select value={sortBy} onChange={(event) => setSortBy(event.target.value as InstallmentSort)}><option value="nearestDue">نزدیک‌ترین سررسید قسط</option><option value="farthestDue">دورترین سررسید قسط</option><option value="highestNextInstallment">بیشترین مبلغ قسط بعدی</option><option value="alphabetical">نام راننده، الفبایی</option><option value="newestCase">جدیدترین پرونده</option><option value="oldestCase">قدیمی‌ترین پرونده</option></select></label>
       <label className="installment-search"><span aria-hidden="true">⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="جستجو نام راننده، موبایل یا کالا" aria-label="جستجو در اقساط" /></label>
     </div>
     {planError && <div className="alert error" role="alert">{planError}<button type="button" className="text-button" onClick={() => setPlanError('')}>بستن</button></div>}

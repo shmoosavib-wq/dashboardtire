@@ -130,7 +130,7 @@ export class DriversService {
       },
       orderBy: [{ driver: { fullName: 'asc' } }, { sequence: 'asc' }],
       include: {
-        driver: { select: { id: true, fullName: true, mobile: true, nationalId: true, archivedAt: true } },
+        driver: { select: { id: true, fullName: true, mobile: true, nationalId: true, archivedAt: true, createdAt: true } },
         products: { select: { id: true, title: true, quantity: true, saleUnitPrice: true } },
         drafts: { where: { stage: 'PROFORMA_PAYMENT_RESERVATION' }, select: { payload: true } },
         installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } } } },
