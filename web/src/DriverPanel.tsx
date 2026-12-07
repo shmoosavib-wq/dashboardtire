@@ -361,12 +361,14 @@ export default function DriverPanel({ driverId, purchaseId: requestedPurchaseId,
 
 function DossierOverview({ driver }: { driver: Driver }) {
   const currentStage = stageList.find((stage) => stage.id === driver.currentStage);
+  const intentNote = String(driver.drafts?.find((item) => item.stage === 'NEED_DECLARED')?.payload.intentNote || '').trim();
   const draft = driver.drafts?.find((item) => item.stage === 'PROFORMA_PAYMENT_RESERVATION')?.payload || {};
   const proformaProducts = driver.products?.length ? driver.products : Array.isArray(draft.products) ? draft.products as Record<string, unknown>[] : [];
   const proformaSummary = proformaProducts.map((item) => `${String(item.title || 'کالا')} · ${faNumber(String(item.quantity ?? ''))} عدد`).join('، ');
   return <div className="dossier-overview">
     <section className="dossier-status"><div><small>وضعیت فعلی پرونده</small><strong>{currentStage?.title || 'فرایند تکمیل شده'}</strong></div><span className="status-pill">{statusLabel[driver.stageStatus] || statusLabel[driver.currentStage]}</span></section>
     <section className="dossier-section"><h3>مشخصات راننده</h3><div className="dossier-facts"><div><small>نام و نام خانوادگی</small><b>{driver.fullName}</b></div><div><small>شماره موبایل</small><b>{faDigits(driver.mobile)}</b></div><div><small>کد ملی</small><b>{driver.nationalId ? faDigits(driver.nationalId) : 'ثبت نشده'}</b></div><div><small>تاریخ ایجاد پرونده</small><b>{displayDateTime(driver.createdAt)}</b></div><div className="wide"><small>کالای موردنظر / خریداری‌شده</small><b>{proformaSummary || driver.products?.map((item) => `${item.title} · ${faNumber(item.quantity)} عدد`).join('، ') || driver.productHint || 'هنوز ثبت نشده'}</b></div></div></section>
+    {intentNote && <section className="dossier-section"><h3>یادداشت اعلام تمایل</h3><p className="dossier-intent-note">{intentNote}</p></section>}
     <section className="dossier-section dossier-records"><div><span>مدارک پرونده</span><b>{faNumber(driver.documents?.length || 0)}</b></div><div><span>رویدادهای ثبت‌شده</span><b>{faNumber(driver.auditEvents?.length || 0)}</b></div><div><span>قلم کالای ثبت‌شده</span><b>{faNumber(driver.products?.length || 0)}</b></div></section>
     {Object.keys(draft).length > 0 && <section className="dossier-section"><h3>خلاصهٔ خرید</h3><PurchaseSummaryForDossier driver={driver} /></section>}
   </div>;
