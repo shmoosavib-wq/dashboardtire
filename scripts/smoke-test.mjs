@@ -25,6 +25,7 @@ let passed = 0;
 let salesUser;
 const temporaryUsers = [];
 let driverId;
+let secondPurchaseId;
 let createdMobile;
 let salesSession;
 let adminSession;
@@ -93,8 +94,13 @@ async function saveDraft(session, stage, payload) {
   return request(session, 'PATCH', `/drivers/${driverId}/draft`, { body: { stage, payload } });
 }
 
-async function action(session, name, payload, expected = [201]) {
-  return request(session, 'POST', `/drivers/${driverId}/actions`, { body: { action: name, ...(payload ? { payload } : {}) }, expected });
+async function action(session, name, payload, expected = [201], purchaseId) {
+  const query = purchaseId ? `?purchaseId=${encodeURIComponent(purchaseId)}` : '';
+  return request(session, 'POST', `/drivers/${driverId}/actions${query}`, { body: { action: name, ...(payload ? { payload } : {}) }, expected });
+}
+
+async function purchaseDriver(session, purchaseId) {
+  return (await request(session, 'GET', `/drivers/${driverId}?purchaseId=${encodeURIComponent(purchaseId)}`)).data;
 }
 
 async function upload(session, category, stage, filename, mime, bytes, { customTitle, expected = [201] } = {}) {
@@ -186,6 +192,27 @@ try {
     assert.equal((await currentDriver(salesSession)).currentStage, 'CREDIT_REVIEW');
   });
 
+  await check('one dossier keeps purchases in independent workflow stages', async () => {
+    const first = await currentDriver(salesSession);
+    const createdPurchase = await request(salesSession, 'POST', `/drivers/${driverId}/purchases`, { body: {}, expected: [201] });
+    secondPurchaseId = createdPurchase.data.id;
+    const second = await purchaseDriver(salesSession, secondPurchaseId);
+    assert.equal(first.currentStage, 'CREDIT_REVIEW');
+    assert.equal(second.currentStage, 'NEED_DECLARED');
+    assert.equal(second.purchaseSequence, 2);
+    await action(salesSession, 'SUBMIT_NEED', undefined, [201], secondPurchaseId);
+    assert.equal((await currentDriver(salesSession)).currentStage, 'CREDIT_REVIEW');
+    assert.equal((await purchaseDriver(salesSession, secondPurchaseId)).currentStage, 'APP_VERIFICATION');
+    const [creditFlow, verificationFlow] = await Promise.all([
+      request(salesSession, 'GET', '/drivers?view=flow&stage=CREDIT_REVIEW'),
+      request(salesSession, 'GET', '/drivers?view=flow&stage=APP_VERIFICATION'),
+    ]);
+    assert.ok(creditFlow.data.some((row) => row.id === driverId && row.purchaseId === first.purchaseId));
+    assert.ok(verificationFlow.data.some((row) => row.id === driverId && row.purchaseId === secondPurchaseId));
+    const dossier = await request(salesSession, 'GET', `/drivers/${driverId}/purchases`);
+    assert.deepEqual(dossier.data.map((purchase) => purchase.sequence), [1, 2]);
+  });
+
   await check('credit data is saved, visible to approver, and role-gated', async () => {
     const creditData = { sababarTrips: 12, transportPayments: 8, lastWaybillDate: '1405/08/16', bankRank: 'A', suggestedLimit: '50000000' };
     await saveDraft(salesSession, 'CREDIT_REVIEW', creditData);
@@ -203,7 +230,7 @@ try {
   const pdf = Buffer.from('%PDF-1.4\n%smoke-test\n%%EOF\n');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/s7sAAAAASUVORK5CYII=', 'base64');
   await check('proforma requires a valid document and complete product entry', async () => {
-    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { invoiceNumber: 'SMOKE-001', invoiceDate: '1405/08/16' });
+    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { invoiceNumber: 'SMOKE-001', invoiceDate: '1405/08/16', paymentDate: '2026-11-07' });
     await action(salesSession, 'SUBMIT_PROFORMA', undefined, [422]);
     const forgedPdf = Buffer.from('<html>not a PDF</html>');
     await upload(salesSession, 'PROFORMA', 'PROFORMA_PAYMENT_RESERVATION', 'forged-invoice.pdf', 'application/pdf', forgedPdf, { expected: [422] });
@@ -212,7 +239,7 @@ try {
     assert.equal(uploadedPdf.data.mimeType, 'application/pdf');
     await upload(salesSession, 'PROFORMA', 'PROFORMA_PAYMENT_RESERVATION', 'smoke-invoice.png', 'image/png', png, { expected: [409] });
     await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', {
-      products: [{ title: 'Smoke tire', quantity: 2, saleUnitPrice: '5000000', supplyUnitCost: '4000000' }],
+      products: [{ title: 'Smoke tire', quantity: 2, saleUnitPrice: '25000000', supplyUnitCost: '4000000' }],
     });
     await action(salesSession, 'SUBMIT_PROFORMA');
     const driver = await currentDriver(salesSession);
@@ -225,7 +252,7 @@ try {
     await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { paymentAmount: '10000000' });
     const partial = await currentDriver(salesSession);
     assert.equal(partial.drafts.find((item) => item.stage === 'PROFORMA_PAYMENT_RESERVATION').payload.paymentAmount, '10000000');
-    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { paymentDate: '1405/08/16', paymentReference: 'SMOKE-PAY-01' });
+    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { paymentDate: '2026-11-07', paymentReference: 'SMOKE-PAY-01' });
     await action(salesSession, 'REGISTER_INITIAL_PAYMENT');
     await action(salesSession, 'CONFIRM_INITIAL_PAYMENT', undefined, [403]);
     await action(financeSession, 'CONFIRM_INITIAL_PAYMENT', undefined, [400]);
@@ -270,6 +297,46 @@ try {
     assert.equal(completed.stageStatus, 'COMPLETED');
     const categories = new Set(completed.documents.map((doc) => doc.category));
     for (const category of ['PROFORMA', 'CONTRACT', 'CHEQUE', 'SATISFACTION_VIDEO']) assert.ok(categories.has(category));
+  });
+
+  await check('historical proforma edit updates product price and redistributes unpaid installments', async () => {
+    const before = await currentDriver(salesSession);
+    const draft = before.drafts.find((item) => item.stage === 'PROFORMA_PAYMENT_RESERVATION');
+    const products = before.products.map((product) => ({
+      title: product.title,
+      quantity: String(product.quantity),
+      saleUnitPrice: '26000000',
+      supplyUnitCost: product.supplyUnitCost === null ? '' : String(product.supplyUnitCost),
+    }));
+    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { ...draft.payload, products });
+    const corrected = await currentDriver(salesSession);
+    assert.equal(corrected.currentStage, 'COMPLETED');
+    assert.equal(corrected.products[0].saleUnitPrice, '26000000');
+    assert.deepEqual(corrected.installments.map((installment) => installment.amount), ['14000000', '14000000', '14000000']);
+    assert.ok(corrected.auditEvents.some((event) => event.eventType === 'STAGE_DRAFT_CORRECTED'));
+    assert.ok(corrected.auditEvents.some((event) => event.eventType === 'INSTALLMENT_PLAN_RECALCULATED'));
+  });
+
+  await check('supplier debt and partial settlement show the correct remaining balance', async () => {
+    const listed = await request(financeSession, 'GET', '/supplier-settlements?page=1&pageSize=10');
+    const product = listed.data.items.find((item) => item.title === 'Smoke tire');
+    assert.ok(product);
+    assert.equal(product.payableTotal, '8000000');
+    await request(financeSession, 'PATCH', `/supplier-settlements/products/${product.id}/debt`, {
+      body: { storeName: 'فروشگاه هایپر تایرایران', payableTotal: 9000000 }, expected: [200],
+    });
+    await request(financeSession, 'POST', `/supplier-settlements/products/${product.id}/settlements`, {
+      body: { amount: 3000000, payableTotal: 9000000, settledAt: new Date().toISOString().slice(0, 10) }, expected: [201],
+    });
+    await request(financeSession, 'POST', `/supplier-settlements/products/${product.id}/settlements`, {
+      body: { amount: 7000000, payableTotal: 9000000, settledAt: new Date().toISOString().slice(0, 10) }, expected: [400],
+    });
+    const updated = await request(financeSession, 'GET', '/supplier-settlements?page=1&pageSize=10');
+    const settledProduct = updated.data.items.find((item) => item.id === product.id);
+    assert.equal(settledProduct.supplierStoreName, 'فروشگاه هایپر تایرایران');
+    assert.equal(settledProduct.payableTotal, '9000000');
+    assert.equal(settledProduct.paidTotal, '3000000');
+    assert.equal(settledProduct.remaining, '6000000');
   });
 
   await check('document download returns original bytes and is audit logged', async () => {

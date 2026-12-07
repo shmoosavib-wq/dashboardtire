@@ -14,7 +14,7 @@ function UploadButton({ category, driver, user, onUploaded, notify }: { category
     {uploadedDocument ? <div className="stage-document-ready">
       <span className="stage-document-check" aria-hidden="true">✓</span>
       <span className="stage-document-name"><b>{uploadedDocument.originalName}</b><small>{label} بارگذاری و در پرونده ذخیره شده</small></span>
-      <a className="btn small" href={'/api/drivers/' + driver.id + '/documents/' + uploadedDocument.id + '/download'}>دانلود</a>
+      <a className="btn small" href={'/api/drivers/' + driver.id + '/documents/' + uploadedDocument.id + '/download' + (driver.purchaseId ? '?purchaseId=' + encodeURIComponent(driver.purchaseId) : '')}>دانلود</a>
       <small className="stage-document-replace">برای بارگذاری نسخهٔ جایگزین، مدرک فعلی را از بخش مدارک پرونده حذف کنید.</small>
     </div> : <>
     {category === 'CUSTOM' && <input className="upload-title" value={customTitle} onChange={(e) => setCustomTitle(e.target.value)} placeholder="عنوان دلخواه مدرک" aria-label="عنوان دلخواه مدرک" />}
@@ -25,6 +25,7 @@ function UploadButton({ category, driver, user, onUploaded, notify }: { category
       try {
         const data = new FormData(); data.append('file', file);
         const query = new URLSearchParams({ category, stage: driver.currentStage });
+        if (driver.purchaseId) query.set('purchaseId', driver.purchaseId);
         if (category === 'CUSTOM') query.set('customTitle', customTitle);
         await api('/drivers/' + driver.id + '/documents?' + query.toString(), { method: 'POST', body: data });
         await onUploaded(); notify('مدرک بارگذاری و در پرونده ثبت شد.');
@@ -62,6 +63,7 @@ function AddDocumentModal({ driver, user, onClose, onUploaded, notify }: { drive
     try {
       const data = new FormData(); data.append('file', file);
       const query = new URLSearchParams({ category: 'CUSTOM', stage: driver.currentStage, customTitle: title.trim() });
+      if (driver.purchaseId) query.set('purchaseId', driver.purchaseId);
       await api('/drivers/' + driver.id + '/documents?' + query.toString(), { method: 'POST', body: data });
       await onUploaded(); notify('مدرک بارگذاری و در پرونده ثبت شد.'); onClose();
     } catch (reason) {
@@ -83,11 +85,12 @@ function AddDocumentModal({ driver, user, onClose, onUploaded, notify }: { drive
 function DocumentRow({ document, driver, canDelete, onDeleted, notify }: { document: Document; driver: Driver; canDelete: boolean; onDeleted: () => Promise<void>; notify: (message: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const downloadUrl = '/api/drivers/' + driver.id + '/documents/' + document.id + '/download';
+  const purchaseQuery = driver.purchaseId ? '?purchaseId=' + encodeURIComponent(driver.purchaseId) : '';
+  const downloadUrl = '/api/drivers/' + driver.id + '/documents/' + document.id + '/download' + purchaseQuery;
   async function remove() {
     setBusy(true);
     try {
-      await api('/drivers/' + driver.id + '/documents/' + document.id, { method: 'DELETE' });
+      await api('/drivers/' + driver.id + '/documents/' + document.id + purchaseQuery, { method: 'DELETE' });
       await onDeleted(); notify('مدرک از پرونده حذف شد.'); setShowDeleteConfirm(false);
     } catch (reason) { notify(reason instanceof Error ? reason.message : 'حذف مدرک انجام نشد.'); }
     finally { setBusy(false); }

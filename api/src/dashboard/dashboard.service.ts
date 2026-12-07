@@ -131,7 +131,7 @@ export class DashboardService {
     const to = tehranDayStart(endExclusive);
     const [activeCases, stageRows] = await Promise.all([
       this.prisma.driver.count({ where: { archivedAt: null } }),
-      this.prisma.driver.groupBy({ by: ['currentStage'], where: { archivedAt: null }, _count: { _all: true } }),
+      this.prisma.driverPurchase.groupBy({ by: ['currentStage'], where: { driver: { archivedAt: null } }, _count: { _all: true } }),
     ]);
     const stageCounts = Object.fromEntries(Object.values(WorkflowStage).map((stage) => [
       stage,
@@ -154,11 +154,11 @@ export class DashboardService {
       },
     });
     const firstPaymentConfirmationIds = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      SELECT DISTINCT ON ("driverId") "id"
+      SELECT DISTINCT ON ("purchaseId") "id"
       FROM "AuditEvent"
       WHERE "eventType" = 'WORKFLOW_CONFIRM_INITIAL_PAYMENT'
-        AND "driverId" IS NOT NULL
-      ORDER BY "driverId", "createdAt", "id"
+        AND "purchaseId" IS NOT NULL
+      ORDER BY "purchaseId", "createdAt", "id"
     `);
 
     if (canViewFinancials) {
@@ -167,40 +167,36 @@ export class DashboardService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: {
           driverId: true,
+          purchaseId: true,
           createdAt: true,
           details: true,
-          driver: {
-            select: {
-              drafts: { where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION }, select: { payload: true } },
-              products: { select: { quantity: true, saleUnitPrice: true } },
-            },
-          },
+          purchase: { select: { drafts: { where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION }, select: { payload: true } }, products: { select: { quantity: true, saleUnitPrice: true } } } },
         },
       }) : [];
-      const firstConfirmationByDriver = new Set<string>();
+      const firstConfirmationByPurchase = new Set<string>();
       const relevantConfirmations: typeof confirmations = [];
       let salesCount = 0;
       let salesAmount = 0n;
       let initialReceived = 0n;
       let cashflowInitialReceived = 0n;
-      const confirmedDriverIds = [...new Set(confirmations.map((event) => event.driverId).filter((id): id is string => !!id))];
-      const financialCorrections = confirmedDriverIds.length ? await this.prisma.auditEvent.findMany({
-        where: { eventType: 'FINANCIAL_PRODUCT_CORRECTED', driverId: { in: confirmedDriverIds } },
+      const confirmedPurchaseIds = [...new Set(confirmations.map((event) => event.purchaseId).filter((id): id is string => !!id))];
+      const financialCorrections = confirmedPurchaseIds.length ? await this.prisma.auditEvent.findMany({
+        where: { eventType: 'FINANCIAL_PRODUCT_CORRECTED', purchaseId: { in: confirmedPurchaseIds } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        select: { driverId: true, details: true },
+        select: { purchaseId: true, details: true },
       }) : [];
-      const latestCorrectionByDriver = new Map<string, JsonObject>();
+      const latestCorrectionByPurchase = new Map<string, JsonObject>();
       for (const correction of financialCorrections) {
-        if (correction.driverId && !latestCorrectionByDriver.has(correction.driverId)) {
-          latestCorrectionByDriver.set(correction.driverId, asObject(correction.details));
+        if (correction.purchaseId && !latestCorrectionByPurchase.has(correction.purchaseId)) {
+          latestCorrectionByPurchase.set(correction.purchaseId, asObject(correction.details));
         }
       }
       for (const event of confirmations) {
-        if (!event.driverId || firstConfirmationByDriver.has(event.driverId)) continue;
-        firstConfirmationByDriver.add(event.driverId);
+        if (!event.purchaseId || firstConfirmationByPurchase.has(event.purchaseId)) continue;
+        firstConfirmationByPurchase.add(event.purchaseId);
         const details = asObject(event.details);
-        const payload = asObject(event.driver?.drafts[0]?.payload);
-        const correction = latestCorrectionByDriver.get(event.driverId);
+        const payload = asObject(event.purchase?.drafts[0]?.payload);
+        const correction = latestCorrectionByPurchase.get(event.purchaseId);
         const correctedDate = correction?.paymentDate;
         const paymentKey = typeof correctedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(correctedDate)
           ? correctedDate : typeof details.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(details.paymentDate)
@@ -212,10 +208,10 @@ export class DashboardService {
         }
       }
       for (const event of relevantConfirmations) {
-        if (!event.driverId) continue;
+        if (!event.purchaseId) continue;
         const details = asObject(event.details);
-        const payload = asObject(event.driver?.drafts[0]?.payload);
-        const correction = latestCorrectionByDriver.get(event.driverId);
+        const payload = asObject(event.purchase?.drafts[0]?.payload);
+        const correction = latestCorrectionByPurchase.get(event.purchaseId);
         const correctedDate = correction?.paymentDate;
         const paymentKey = typeof correctedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(correctedDate)
           ? correctedDate : typeof details.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(details.paymentDate)
@@ -226,9 +222,9 @@ export class DashboardService {
           const key = granularity === 'daily' ? paymentKey : monthKey(paymentKey);
           const bucket = buckets.get(key);
           if (bucket) {
-            const sale = asAmount(correction?.saleAmount) ?? asAmount(details.saleAmount) ?? readSaleAmount(payload, event.driver?.products || []);
+            const sale = asAmount(correction?.saleAmount) ?? asAmount(details.saleAmount) ?? readSaleAmount(payload, event.purchase?.products || []);
             const pairsSold = typeof correction?.soldPairs === 'number' && Number.isSafeInteger(correction.soldPairs) && correction.soldPairs >= 0
-              ? correction.soldPairs : readConfirmedSaleQuantity(details, payload, event.driver?.products || []);
+              ? correction.soldPairs : readConfirmedSaleQuantity(details, payload, event.purchase?.products || []);
             bucket.salesCount += pairsSold;
             bucket.salesAmount += sale;
             bucket.receivedAmount += payment;
@@ -249,30 +245,24 @@ export class DashboardService {
       const confirmedDrafts = await this.prisma.stageDraft.findMany({
         where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION, payload: { path: ['paymentReceivedConfirmed'], equals: true } },
         select: {
-          driverId: true,
-          payload: true,
-          driver: {
-            select: {
-              createdAt: true,
-              products: { select: { quantity: true, saleUnitPrice: true } },
-            },
-          },
+          driverId: true, purchaseId: true, payload: true,
+          purchase: { select: { createdAt: true, products: { select: { quantity: true, saleUnitPrice: true } } } },
         },
       });
       for (const draftRow of confirmedDrafts) {
-        if (firstConfirmationByDriver.has(draftRow.driverId)) continue;
+        if (firstConfirmationByPurchase.has(draftRow.purchaseId)) continue;
         const payload = asObject(draftRow.payload);
         if (!hasConfirmedInitialPayment(payload)) continue;
-        firstConfirmationByDriver.add(draftRow.driverId);
+        firstConfirmationByPurchase.add(draftRow.purchaseId);
         const paymentKey = typeof payload.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.paymentDate)
-          ? payload.paymentDate : dateKey(draftRow.driver.createdAt);
+          ? payload.paymentDate : dateKey(draftRow.purchase.createdAt);
         const payment = asAmount(payload.paymentAmount) ?? 0n;
         if (paymentKey >= firstDay && paymentKey < endExclusive) {
           const key = granularity === 'daily' ? paymentKey : monthKey(paymentKey);
           const bucket = buckets.get(key);
           if (bucket) {
-            const sale = readSaleAmount(payload, draftRow.driver.products);
-            const pairsSold = readConfirmedSaleQuantity({}, payload, draftRow.driver.products);
+            const sale = readSaleAmount(payload, draftRow.purchase.products);
+            const pairsSold = readConfirmedSaleQuantity({}, payload, draftRow.purchase.products);
             bucket.salesCount += pairsSold;
             bucket.salesAmount += sale;
             bucket.receivedAmount += payment;
@@ -382,12 +372,8 @@ export class DashboardService {
             { supplierSettlements: { some: {} } },
             { supplyUnitCost: { not: null } },
           ],
-          driver: {
-            OR: [
-              { currentStage: { in: ['COMPLETED', 'DELIVERY_FINAL_DOCS'] } },
-              { stageStatus: 'COMPLETED' },
-            ],
-          },
+          purchase: { currentStage: { in: ['COMPLETED', 'DELIVERY_FINAL_DOCS'] } },
+          driver: { archivedAt: null },
         },
         select: {
           quantity: true,
@@ -456,41 +442,36 @@ export class DashboardService {
     const confirmations = firstPaymentConfirmationIds.length ? await this.prisma.auditEvent.findMany({
       where: { id: { in: firstPaymentConfirmationIds.map(({ id }) => id) } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: {
-        driverId: true, createdAt: true, details: true,
-        driver: {
-          select: {
-            drafts: { where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION }, select: { payload: true } },
-            products: { select: { quantity: true } },
-          },
-        },
+        driverId: true, purchaseId: true, createdAt: true, details: true,
+        purchase: { select: { drafts: { where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION }, select: { payload: true } }, products: { select: { quantity: true } } } },
       },
     }) : [];
-    const countedDrivers = new Set<string>();
+    const countedPurchases = new Set<string>();
     for (const event of confirmations) {
-      if (!event.driverId || countedDrivers.has(event.driverId)) continue;
-      countedDrivers.add(event.driverId);
+      if (!event.purchaseId || countedPurchases.has(event.purchaseId)) continue;
+      countedPurchases.add(event.purchaseId);
       const details = asObject(event.details);
       const date = typeof details.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(details.paymentDate)
         ? details.paymentDate : dateKey(event.createdAt);
       if (date < firstDay || date >= endExclusive) continue;
       const bucket = buckets.get(granularity === 'daily' ? date : monthKey(date));
-      const payload = asObject(event.driver?.drafts[0]?.payload);
-      if (bucket) bucket.salesCount += readConfirmedSaleQuantity(details, payload, event.driver?.products || []);
+      const payload = asObject(event.purchase?.drafts[0]?.payload);
+      if (bucket) bucket.salesCount += readConfirmedSaleQuantity(details, payload, event.purchase?.products || []);
     }
     const confirmedDrafts = await this.prisma.stageDraft.findMany({
       where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION, payload: { path: ['paymentReceivedConfirmed'], equals: true } },
-      select: { driverId: true, payload: true, driver: { select: { createdAt: true, products: { select: { quantity: true } } } } },
+      select: { driverId: true, purchaseId: true, payload: true, purchase: { select: { createdAt: true, products: { select: { quantity: true } } } } },
     });
     for (const draftRow of confirmedDrafts) {
-      if (countedDrivers.has(draftRow.driverId)) continue;
+      if (countedPurchases.has(draftRow.purchaseId)) continue;
       const payload = asObject(draftRow.payload);
       if (!hasConfirmedInitialPayment(payload)) continue;
-      countedDrivers.add(draftRow.driverId);
+      countedPurchases.add(draftRow.purchaseId);
       const date = typeof payload.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.paymentDate)
-        ? payload.paymentDate : dateKey(draftRow.driver.createdAt);
+        ? payload.paymentDate : dateKey(draftRow.purchase.createdAt);
       if (date < firstDay || date >= endExclusive) continue;
       const bucket = buckets.get(granularity === 'daily' ? date : monthKey(date));
-      if (bucket) bucket.salesCount += readConfirmedSaleQuantity({}, payload, draftRow.driver.products);
+      if (bucket) bucket.salesCount += readConfirmedSaleQuantity({}, payload, draftRow.purchase.products);
     }
     const rows = keys.map((key) => ({ ...buckets.get(key)!, labelKey: key }));
     return {

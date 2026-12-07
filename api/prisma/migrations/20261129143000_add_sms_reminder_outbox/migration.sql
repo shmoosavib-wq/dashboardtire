@@ -1,0 +1,1 @@
+-- No-op: the reminder queue is persisted by SmsReminderDelivery in the following migration.

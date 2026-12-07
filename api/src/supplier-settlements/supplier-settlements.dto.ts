@@ -1,4 +1,4 @@
-import { IsDateString, IsInt, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from 'class-validator';
+﻿import { IsDateString, IsInt, IsOptional, IsString, IsUUID, Length, Matches, Max, Min } from 'class-validator';
 
 export const SUPPLIER_STORE_NAMES = ['فروشگاه هایپر تایرایران', 'فروشگاه معدن تایر شرق'] as const;
 
@@ -15,6 +15,7 @@ export class UpdateSupplierDebtDto {
 }
 
 export class AddPurchaseProductDto {
+  @IsOptional() @IsUUID() purchaseId?: string;
   @IsString() @Length(1, 160) title!: string;
   @IsInt() @Min(1) @Max(1000000) quantity!: number;
   @IsInt() @Min(1) @Max(1000000000000000) saleUnitPrice!: number;

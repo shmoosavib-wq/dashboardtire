@@ -23,9 +23,10 @@ export class DocumentsController {
     @Query() query: UploadDocumentDto,
     @UploadedFile() file: Express.Multer.File,
     @CurrentUser() actor: AuthenticatedUser,
+    @Query('purchaseId') purchaseId?: string,
   ) {
     if (!query.category) throw new BadRequestException('دستهٔ مدرک مشخص نشده است.');
-    return this.documents.upload(driverId, query, file, actor);
+    return this.documents.upload(driverId, query, file, actor, purchaseId);
   }
 
   @Delete(':documentId')
@@ -34,8 +35,9 @@ export class DocumentsController {
     @Param('driverId') driverId: string,
     @Param('documentId') documentId: string,
     @CurrentUser() actor: AuthenticatedUser,
+    @Query('purchaseId') purchaseId?: string,
   ) {
-    return this.documents.remove(driverId, documentId, actor);
+    return this.documents.remove(driverId, documentId, actor, purchaseId);
   }
 
   @Get(':documentId/download')
@@ -44,7 +46,8 @@ export class DocumentsController {
     @Param('documentId') documentId: string,
     @CurrentUser() actor: AuthenticatedUser,
     @Res({ passthrough: true }) response: Response,
+    @Query('purchaseId') purchaseId?: string,
   ) {
-    return this.documents.download(driverId, documentId, actor, response);
+    return this.documents.download(driverId, documentId, actor, response, purchaseId);
   }
 }

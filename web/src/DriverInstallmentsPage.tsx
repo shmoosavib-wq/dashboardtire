@@ -8,6 +8,7 @@ type Installment = { id: string; number: number; amount: string; dueAt: string; 
 type ContactAttempt = { id: string; note: string; createdAt: string; actorName: string; installmentNumbers: number[] };
 type InstallmentDriver = {
   id: string; fullName: string; mobile: string; archivedAt: string | null;
+  purchaseId: string; purchaseSequence: number; purchaseLabel?: string;
   initialPaymentAmount: string | null; initialPaymentDate: string | null;
   needsPlan: boolean;
   contactAttempts: ContactAttempt[];
@@ -15,6 +16,7 @@ type InstallmentDriver = {
   installments: Installment[];
 };
 type Filter = 'all' | 'unpaid' | 'paid';
+type InstallmentSort = 'oldest' | 'newest';
 
 function tehranToday() {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -47,6 +49,13 @@ function isDueSoon(installment: Installment, today: string) {
   if (installment.paidAt) return false;
   const daysUntilDue = (Date.parse(`${isoDate(installment.dueAt)}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000;
   return daysUntilDue >= 0 && daysUntilDue <= 3;
+}
+
+function nextUnpaidInstallment(driver: InstallmentDriver) {
+  return driver.installments.reduce<Installment | null>((next, installment) => {
+    if (installment.paidAt) return next;
+    return !next || isoDate(installment.dueAt) < isoDate(next.dueAt) ? installment : next;
+  }, null);
 }
 
 function RecordPaymentModal({ driver, installment, onClose, onSaved }: {
@@ -143,6 +152,7 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
   const [loadError, setLoadError] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  const [sortBy, setSortBy] = useState<InstallmentSort>('oldest');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -180,10 +190,17 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
       const hasUnpaid = driver.installments.some((item) => !item.paidAt);
       const allPaid = driver.installments.length > 0 && driver.installments.every((item) => item.paidAt);
       return matchesSearch && (filter === 'all' || (filter === 'unpaid' && hasUnpaid) || (filter === 'paid' && allPaid));
+    }).sort((left, right) => {
+      const leftDue = nextUnpaidInstallment(left);
+      const rightDue = nextUnpaidInstallment(right);
+      if (!leftDue) return rightDue ? 1 : left.fullName.localeCompare(right.fullName, 'fa');
+      if (!rightDue) return -1;
+      const comparison = isoDate(leftDue.dueAt).localeCompare(isoDate(rightDue.dueAt));
+      return (sortBy === 'newest' ? -comparison : comparison) || left.fullName.localeCompare(right.fullName, 'fa');
     });
-  }, [drivers, filter, search, today]);
+  }, [drivers, filter, search, sortBy]);
 
-  useEffect(() => { setPage(1); }, [filter, search]);
+  useEffect(() => { setPage(1); }, [filter, search, sortBy]);
   const totalPages = Math.max(1, Math.ceil(filteredDrivers.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const pageDrivers = filteredDrivers.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -191,7 +208,7 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
   async function savePayment(paidAt: string, amount?: number) {
     if (!paymentTarget) return;
     const amountChanged = amount !== undefined && String(amount) !== paymentTarget.installment.amount;
-    await api(`/drivers/${paymentTarget.driver.id}/installments/${paymentTarget.installment.id}/payment`, {
+    await api(`/drivers/${paymentTarget.driver.id}/installments/${paymentTarget.installment.id}/payment?purchaseId=${encodeURIComponent(paymentTarget.driver.purchaseId)}`, {
       method: 'POST', body: jsonBody({ paidAt, ...(amount !== undefined ? { amount } : {}) }),
     });
     setPaymentTarget(null);
@@ -201,20 +218,20 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
 
   async function saveContact(note: string) {
     if (!contactTarget) return;
-    await api(`/drivers/${contactTarget.driver.id}/installments/contact-attempts`, {
+    await api(`/drivers/${contactTarget.driver.id}/installments/contact-attempts?purchaseId=${encodeURIComponent(contactTarget.driver.purchaseId)}`, {
       method: 'POST', body: jsonBody({ installmentId: contactTarget.installment.id, note }),
     });
-    setExpandedId(contactTarget.driver.id);
+    setExpandedId(contactTarget.driver.purchaseId);
     setContactTarget(null);
     await load();
     notify('یادداشت تماس و اطلاعات پیگیری ثبت شد.');
   }
 
   async function createPlan(driver: InstallmentDriver) {
-    setCreatingPlanId(driver.id);
+    setCreatingPlanId(driver.purchaseId);
     setPlanError('');
     try {
-      await api(`/drivers/${driver.id}/installments`, { method: 'POST' });
+      await api(`/drivers/${driver.id}/installments?purchaseId=${encodeURIComponent(driver.purchaseId)}`, { method: 'POST' });
       await load();
       notify('برنامهٔ اقساط پرونده ساخته شد.');
     } catch (reason) {
@@ -241,6 +258,7 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
           ['all', 'همه', counts.all], ['unpaid', 'پرداخت‌نشده', counts.unpaid], ['paid', 'پرداخت‌شده', counts.paid],
         ] as [Filter, string, number][]).map(([id, label, count]) => <button key={id} type="button" role="tab" aria-selected={filter === id} className={filter === id ? 'installment-filter active' : 'installment-filter'} onClick={() => setFilter(id)}>{label}<span>{faNumber(count)}</span></button>)}
       </div>
+      <label className="installment-sort"><span>مرتب‌سازی سررسید</span><select value={sortBy} onChange={(event) => setSortBy(event.target.value as InstallmentSort)}><option value="oldest">قدیمی‌ترین سررسید</option><option value="newest">جدیدترین سررسید</option></select></label>
       <label className="installment-search"><span aria-hidden="true">⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="جستجو نام راننده، موبایل یا کالا" aria-label="جستجو در اقساط" /></label>
     </div>
     {planError && <div className="alert error" role="alert">{planError}<button type="button" className="text-button" onClick={() => setPlanError('')}>بستن</button></div>}
@@ -254,21 +272,22 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
               const overdue = driver.installments.some((item) => isOverdue(item, today));
               const dueSoonInstallments = driver.installments.filter((item) => isDueSoon(item, today));
               const dueSoon = !overdue && dueSoonInstallments.length > 0;
+              const nextDue = nextUnpaidInstallment(driver);
               const initialPaymentPaid = Boolean(driver.initialPaymentAmount && BigInt(driver.initialPaymentAmount) > 0n);
               const paidCount = driver.installments.filter((item) => item.paidAt).length + Number(initialPaymentPaid);
               const totalPaymentCount = driver.installments.length + Number(initialPaymentPaid);
-              const expanded = expandedId === driver.id;
-              return <Fragment key={driver.id}>
+              const expanded = expandedId === driver.purchaseId;
+              return <Fragment key={driver.purchaseId}>
                 <tr className={`installment-driver-row${overdue ? ' has-overdue' : dueSoon ? ' has-due-soon' : ''}`}>
                   <td className="row-number">{faNumber((currentPage - 1) * pageSize + index + 1)}</td>
                   <td><div className="installment-driver-name"><strong>{driver.fullName}</strong><small>{faDigits(driver.mobile)}{driver.archivedAt && <span className="archive-tag">آرشیو</span>}</small></div></td>
                   <td className="installment-products">{driver.products.length ? driver.products.map((item) => `${item.title} (${faNumber(item.quantity)})`).join('، ') : '—'}</td>
                   <td>{driver.initialPaymentAmount ? <><strong>{formatMoney(driver.initialPaymentAmount)} تومان</strong><small className="installment-subdate">{displayInstallmentDate(driver.initialPaymentDate)}</small></> : '—'}</td>
-                  <td>{driver.needsPlan ? 'برنامه ثبت نشده' : <>{faNumber(paidCount)} از {faNumber(totalPaymentCount)} پرداخت‌شده</>}</td>
+                  <td>{driver.needsPlan ? 'برنامه ثبت نشده' : <><strong>{faNumber(paidCount)} از {faNumber(totalPaymentCount)} پرداخت‌شده</strong><small className="installment-subdate">{nextDue ? `قسط ${faNumber(nextDue.number)}: ${displayInstallmentDate(nextDue.dueAt)}` : 'قسط پرداخت‌نشده‌ای باقی نمانده'}</small></>}</td>
                   <td>{driver.needsPlan ? <span className="status-pill">نیازمند ساخت برنامه</span> : overdue ? <span className="installment-status overdue"><i className="overdue-pulse" />سررسید گذشته</span> : dueSoon ? <span className="installment-status due-soon"><i className="due-soon-pulse" />سررسید نزدیک</span> : paidCount === totalPaymentCount ? <span className="status-pill success">تکمیل‌شده</span> : <span className="status-pill">در جریان</span>}</td>
                   <td><div className="installment-row-actions">{dueSoon && !driver.needsPlan && <button type="button" className="btn installment-contact-button" title={`ثبت یادداشت تماس برای قسط ${faNumber(dueSoonInstallments[0].number)}`} aria-label={`ثبت یادداشت تماس برای قسط ${faNumber(dueSoonInstallments[0].number)} راننده ${driver.fullName}`} onClick={() => setContactTarget({ driver, installment: dueSoonInstallments[0] })}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M7.1 3.8h2.8l1.4 4-1.8 1.5a15.4 15.4 0 0 0 5.2 5.2l1.5-1.8 4 1.4v2.8c0 1-.8 1.8-1.8 1.8A14.6 14.6 0 0 1 5.3 5.6c0-1 .8-1.8 1.8-1.8Z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg></button>}{driver.needsPlan
-                    ? <button type="button" className="btn small primary" disabled={creatingPlanId !== null} onClick={() => void createPlan(driver)}>{creatingPlanId === driver.id ? 'در حال ساخت…' : 'ساخت برنامه'}</button>
-                    : <button type="button" className="btn small installment-expand" aria-expanded={expanded} onClick={() => setExpandedId(expanded ? null : driver.id)}>{expanded ? 'بستن جزئیات' : 'مشاهده اقساط'}<span aria-hidden="true">{expanded ? '⌃' : '⌄'}</span></button>}</div></td>
+                    ? <button type="button" className="btn small primary" disabled={creatingPlanId !== null} onClick={() => void createPlan(driver)}>{creatingPlanId === driver.purchaseId ? 'در حال ساخت…' : 'ساخت برنامه'}</button>
+                    : <button type="button" className="btn small installment-expand" aria-expanded={expanded} onClick={() => setExpandedId(expanded ? null : driver.purchaseId)}>{expanded ? 'بستن جزئیات' : 'مشاهده اقساط'}<span aria-hidden="true">{expanded ? '⌃' : '⌄'}</span></button>}</div></td>
                 </tr>
                 {expanded && <tr className="installment-detail-row"><td colSpan={7}>
                   <div className="installment-detail-head"><div><strong>برنامهٔ پرداخت {driver.fullName}</strong><small>تاریخ سررسید و پرداخت واقعی در ستون‌های جدا ثبت می‌شوند.</small></div><span>{faNumber(driver.installments.length)} قسط</span></div>

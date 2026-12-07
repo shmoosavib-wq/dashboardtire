@@ -1,8 +1,8 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+﻿import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { DocumentCategory, Prisma, UserRole, WorkflowStage } from '@prisma/client';
 import type { AuthenticatedUser } from '../common/auth';
 import { PrismaService } from '../prisma.service';
-import type { ArchiveDriverDto, CreateDriverDto, RecordInstallmentPaymentDto, SaveDraftDto, StoreSettlementDto, WorkflowActionDto } from './drivers.dto';
+import type { ArchiveDriverDto, CreateDriverDto, CreatePurchaseDto, RecordInstallmentPaymentDto, SaveDraftDto, StoreSettlementDto, WorkflowActionDto } from './drivers.dto';
 import { dateOnly, nonEmptyText, nonNegativeInteger, positiveMoney, requireRole, stages } from './workflow';
 
 type JsonObject = Record<string, unknown>;
@@ -83,7 +83,7 @@ function nextJalaliMonthSameDay(date: Date, months: number): Date {
   return new Date(firstDay.getTime() + (Math.min(current.day, monthLength) - 1) * 24 * 60 * 60 * 1000);
 }
 
-function buildInstallmentRows(driverId: string, paymentAmount: unknown, paymentDate: unknown, products: { quantity: number; saleUnitPrice: bigint | number | null }[]) {
+function buildInstallmentRows(driverId: string, purchaseId: string, paymentAmount: unknown, paymentDate: unknown, products: { quantity: number; saleUnitPrice: bigint | number | null }[]) {
   const saleTotal = products.reduce((sum, product) => sum + BigInt(product.quantity) * BigInt(product.saleUnitPrice || 0), 0n);
   if (!saleTotal) return [];
   const initialPayment = BigInt(positiveMoney(paymentAmount, 'مبلغ پرداخت'));
@@ -96,6 +96,7 @@ function buildInstallmentRows(driverId: string, paymentAmount: unknown, paymentD
   const remainder = remaining % BigInt(INSTALLMENT_COUNT);
   return Array.from({ length: INSTALLMENT_COUNT }, (_, index) => ({
     driverId,
+    purchaseId,
     number: index + 1,
     amount: baseAmount + (index === INSTALLMENT_COUNT - 1 ? remainder : 0n),
     dueAt: nextJalaliMonthSameDay(firstPaymentDate, index + 1),
@@ -118,16 +119,18 @@ export class DriversService {
 
   async listInstallments(actor: AuthenticatedUser) {
     requireRole(actor, UserRole.LEGAL_FINANCE);
-    const drivers = await this.prisma.driver.findMany({
+    const purchases = await this.prisma.driverPurchase.findMany({
       where: {
+        driver: { archivedAt: null },
         OR: [
           { installments: { some: {} } },
           { auditEvents: { some: { eventType: 'WORKFLOW_CONFIRM_INITIAL_PAYMENT' } } },
           { currentStage: { in: [WorkflowStage.CONTRACT_CHEQUE, WorkflowStage.DELIVERY_FINAL_DOCS, WorkflowStage.COMPLETED] } },
         ],
       },
-      orderBy: { fullName: 'asc' },
+      orderBy: [{ driver: { fullName: 'asc' } }, { sequence: 'asc' }],
       include: {
+        driver: { select: { id: true, fullName: true, mobile: true, nationalId: true, archivedAt: true } },
         products: { select: { id: true, title: true, quantity: true, saleUnitPrice: true } },
         drafts: { where: { stage: 'PROFORMA_PAYMENT_RESERVATION' }, select: { payload: true } },
         installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } } } },
@@ -135,20 +138,20 @@ export class DriversService {
       },
     });
 
-    const contactEvents = drivers.length ? await this.prisma.auditEvent.findMany({
-      where: { driverId: { in: drivers.map(({ id }) => id) }, eventType: 'INSTALLMENT_CONTACT_ATTEMPT' },
+    const contactEvents = purchases.length ? await this.prisma.auditEvent.findMany({
+      where: { purchaseId: { in: purchases.map(({ id }) => id) }, eventType: 'INSTALLMENT_CONTACT_ATTEMPT' },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, driverId: true, details: true, createdAt: true, actor: { select: { name: true } } },
+      select: { id: true, driverId: true, purchaseId: true, details: true, createdAt: true, actor: { select: { name: true } } },
     }) : [];
-    const contactEventsByDriver = new Map<string, typeof contactEvents>();
+    const contactEventsByPurchase = new Map<string, typeof contactEvents>();
     for (const event of contactEvents) {
-      if (!event.driverId) continue;
-      const events = contactEventsByDriver.get(event.driverId) || [];
+      if (!event.purchaseId) continue;
+      const events = contactEventsByPurchase.get(event.purchaseId) || [];
       events.push(event);
-      contactEventsByDriver.set(event.driverId, events);
+      contactEventsByPurchase.set(event.purchaseId, events);
     }
 
-    return drivers.flatMap(({ drafts, products, installments, auditEvents, ...driver }) => {
+    return purchases.flatMap(({ driver, drafts, products, installments, auditEvents, ...purchase }) => {
       const payload = (drafts[0]?.payload || {}) as JsonObject;
       const confirmationDetails = (auditEvents[0]?.details || {}) as JsonObject;
       const sourceProducts = Array.isArray(payload.products) && payload.products.length ? payload.products : products;
@@ -176,7 +179,7 @@ export class DriversService {
         && new Date(`${paymentDate}T00:00:00.000Z`).toISOString().slice(0, 10) === paymentDate;
       const remaining = /^\d+$/.test(paymentAmount) && BigInt(paymentAmount) <= saleTotal
         ? saleTotal - BigInt(paymentAmount) : 0n;
-      const paymentWasConfirmed = auditEvents.length > 0 || isAfterInitialPayment(driver.currentStage);
+      const paymentWasConfirmed = auditEvents.length > 0 || isAfterInitialPayment(purchase.currentStage);
       const needsPlan = installments.length === 0
         && paymentWasConfirmed
         && payload.paymentReceivedConfirmed === true
@@ -202,6 +205,9 @@ export class DriversService {
       }) : [];
       return [{
         ...driver,
+        purchaseLabel: `خرید ${purchase.sequence}`,
+        purchaseId: purchase.id,
+        purchaseSequence: purchase.sequence,
         initialPaymentAmount: typeof payload.paymentAmount === 'string' || typeof payload.paymentAmount === 'number'
           ? String(payload.paymentAmount)
           : typeof confirmationDetails.initialPaymentAmount === 'string' || typeof confirmationDetails.initialPaymentAmount === 'number'
@@ -210,7 +216,7 @@ export class DriversService {
           : typeof confirmationDetails.paymentDate === 'string' ? confirmationDetails.paymentDate : null,
         needsPlan,
         products: displayProducts,
-        contactAttempts: (contactEventsByDriver.get(driver.id) || []).map((event) => {
+        contactAttempts: (contactEventsByPurchase.get(purchase.id) || []).map((event) => {
           const details = event.details as JsonObject;
           return {
             id: event.id,
@@ -234,7 +240,7 @@ export class DriversService {
     });
   }
 
-  async list(query: { search?: string; stage?: WorkflowStage; archived?: string }) {
+  async list(query: { search?: string; stage?: WorkflowStage; archived?: string; view?: string }) {
     if (query.stage && !stages.includes(query.stage)) throw new BadRequestException('مرحله معتبر نیست.');
     const rawSearch = query.search?.trim();
     let matchingDriverIds: string[] | undefined;
@@ -254,24 +260,72 @@ export class DriversService {
         matchingDriverIds = matches.map(({ id }) => id);
       }
     }
+    if (query.view === 'flow') {
+      const purchases = await this.prisma.driverPurchase.findMany({
+        where: {
+          currentStage: query.stage,
+          driver: { archivedAt: null, ...(matchingDriverIds ? { id: { in: matchingDriverIds } } : {}) },
+        },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+        include: {
+          driver: { include: { createdBy: { select: { id: true, name: true } } } },
+          products: { select: { id: true, title: true, quantity: true, saleUnitPrice: true, supplyUnitCost: true } },
+          drafts: { where: { stage: { in: ['PROFORMA_PAYMENT_RESERVATION', 'CONTRACT_CHEQUE'] } }, select: { stage: true, payload: true } },
+        },
+      });
+      return purchases.map((purchase) => {
+        const proforma = purchase.drafts.find((draft) => draft.stage === 'PROFORMA_PAYMENT_RESERVATION')?.payload as JsonObject | undefined;
+        const contract = purchase.drafts.find((draft) => draft.stage === 'CONTRACT_CHEQUE')?.payload as JsonObject | undefined;
+        const products = purchase.products.map((product) => ({
+          id: product.id,
+          title: product.title,
+          quantity: product.quantity,
+          saleUnitPrice: product.saleUnitPrice === null ? null : String(product.saleUnitPrice),
+          supplyUnitCost: product.supplyUnitCost === null ? null : String(product.supplyUnitCost),
+        }));
+        const payloadProducts = Array.isArray(proforma?.products) ? proforma.products as JsonObject[] : [];
+        const displayProducts = products.length ? products : payloadProducts.map((product) => ({
+          title: String(product.title || ''), quantity: Number(product.quantity) || 0,
+          saleUnitPrice: product.saleUnitPrice === undefined ? null : String(product.saleUnitPrice),
+        }));
+        const saleAmount = displayProducts.length && displayProducts.every((product) => /^\d+$/.test(String(product.saleUnitPrice ?? '')))
+          ? displayProducts.reduce((sum, product) => sum + BigInt(Number(product.quantity) || 0) * BigInt(String(product.saleUnitPrice)), 0n).toString()
+          : null;
+        return {
+          ...purchase.driver,
+          purchaseId: purchase.id,
+          purchaseSequence: purchase.sequence,
+          purchaseCount: 1,
+          currentStage: purchase.currentStage,
+          stageStatus: purchase.stageStatus,
+          products: displayProducts,
+          proformaProducts: displayProducts.map((product) => String(product.title || '')).filter(Boolean),
+          saleAmount,
+          contractNumber: typeof contract?.contractNumber === 'string' ? contract.contractNumber : null,
+        };
+      });
+    }
     const drivers = await this.prisma.driver.findMany({
       where: {
         archivedAt: query.archived === 'true' ? { not: null } : null,
-        currentStage: query.stage,
+        ...(query.stage ? { purchases: { some: { currentStage: query.stage } } } : {}),
         ...(matchingDriverIds ? { id: { in: matchingDriverIds } } : {}),
       },
       orderBy: { updatedAt: 'desc' },
       include: {
         createdBy: { select: { id: true, name: true } },
-        products: { select: { title: true, quantity: true, saleUnitPrice: true } },
-        drafts: { where: { stage: { in: ['PROFORMA_PAYMENT_RESERVATION', 'CONTRACT_CHEQUE'] } }, select: { stage: true, payload: true } },
+        purchases: { where: query.stage ? { currentStage: query.stage } : undefined, orderBy: { sequence: 'asc' }, include: { products: { select: { title: true, quantity: true, saleUnitPrice: true } }, drafts: { where: { stage: { in: ['PROFORMA_PAYMENT_RESERVATION', 'CONTRACT_CHEQUE'] } }, select: { stage: true, payload: true } } } },
         _count: { select: { documents: { where: { deletedAt: null } }, auditEvents: true } },
       },
     });
-    return drivers.map(({ drafts, ...driver }) => {
+    return drivers.flatMap(({ purchases, ...driver }) => {
+      const purchaseRows = query.view === 'flow' ? purchases : purchases.slice(0, 1);
+      const purchase = purchaseRows[0];
+      if (!purchase) return [{ ...driver, purchases: [] } as any];
+      const drafts = purchase.drafts;
       const proformaPayload = drafts.find((draft) => draft.stage === 'PROFORMA_PAYMENT_RESERVATION')?.payload as { products?: { title?: unknown; quantity?: unknown; saleUnitPrice?: unknown }[] } | undefined;
       const contractPayload = drafts.find((draft) => draft.stage === 'CONTRACT_CHEQUE')?.payload as { contractNumber?: unknown } | undefined;
-      const listProducts: { title: string; quantity: number; saleUnitPrice: string | null }[] = driver.products.length ? driver.products.map((product) => ({
+      const listProducts: { title: string; quantity: number; saleUnitPrice: string | null }[] = purchase.products.length ? purchase.products.map((product) => ({
         title: product.title,
         quantity: product.quantity,
         saleUnitPrice: product.saleUnitPrice === null ? null : String(product.saleUnitPrice),
@@ -286,12 +340,12 @@ export class DriversService {
         ? listProducts.reduce((sum, product) => sum + BigInt(product.quantity) * BigInt(product.saleUnitPrice!), 0n).toString()
         : null;
       const proformaProducts = listProducts.map((product) => product.title).filter(Boolean);
-      return { ...driver, products: listProducts, proformaProducts, saleAmount, contractNumber: typeof contractPayload?.contractNumber === 'string' ? contractPayload.contractNumber : null };
+      return purchaseRows.map((row) => ({ ...driver, purchaseId: row.id, purchaseSequence: row.sequence, currentStage: row.currentStage, stageStatus: row.stageStatus, products: listProducts, proformaProducts, saleAmount, contractNumber: typeof contractPayload?.contractNumber === 'string' ? contractPayload.contractNumber : null }));
     });
   }
 
   async stageCounts() {
-    const rows = await this.prisma.driver.groupBy({ by: ['currentStage'], where: { archivedAt: null }, _count: { _all: true } });
+    const rows = await this.prisma.driverPurchase.groupBy({ by: ['currentStage'], where: { driver: { archivedAt: null } }, _count: { _all: true } });
     return Object.fromEntries(stages.map((stage) => [stage, rows.find((row) => row.currentStage === stage)?._count._all || 0]));
   }
 
@@ -306,17 +360,20 @@ export class DriversService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const driver = await tx.driver.create({ data });
+        const purchase = await tx.driverPurchase.create({ data: { driverId: driver.id, sequence: 1 } });
         await tx.stageDraft.create({
           data: {
             driverId: driver.id,
+            purchaseId: purchase.id,
             stage: 'NEED_DECLARED',
-            payload: { intentNote: input.intentNote?.trim() || '' },
+            payload: { intentNote: input.intentNote?.trim() || '', productHint: data.productHint || '' },
             updatedById: actor.id,
           },
         });
         await tx.auditEvent.create({
           data: {
             driverId: driver.id,
+            purchaseId: purchase.id,
             actorId: actor.id,
             eventType: 'DRIVER_CREATED',
             details: { stage: 'NEED_DECLARED', productProvided: Boolean(data.productHint) },
@@ -325,47 +382,152 @@ export class DriversService {
         return driver;
       });
     } catch (error) {
-      if (typeof error === 'object' && error && 'code' in error && error.code === 'P2002') throw new ConflictException('این شماره موبایل قبلاً پرونده دارد.');
+      if (typeof error === 'object' && error && 'code' in error && error.code === 'P2002') {
+        const target = 'meta' in error && error.meta && typeof error.meta === 'object' && 'target' in error.meta
+          ? error.meta.target
+          : undefined;
+        const targetText = Array.isArray(target) ? target.join(' ') : String(target ?? '');
+        if (/national.?id/i.test(targetText)) {
+          throw new ConflictException('\u06a9\u062f \u0645\u0644\u06cc \u0648\u0627\u0631\u062f\u0634\u062f\u0647 \u0642\u0628\u0644\u0627\u064b \u0628\u0631\u0627\u06cc \u067e\u0631\u0648\u0646\u062f\u0647\u0654 \u062f\u06cc\u06af\u0631\u06cc \u062b\u0628\u062a \u0634\u062f\u0647 \u0627\u0633\u062a.');
+        }
+        if (/mobile/i.test(targetText)) {
+          throw new ConflictException('\u0627\u06cc\u0646 \u0634\u0645\u0627\u0631\u0647\u0654 \u0645\u0648\u0628\u0627\u06cc\u0644 \u0642\u0628\u0644\u0627\u064b \u0628\u0631\u0627\u06cc \u067e\u0631\u0648\u0646\u062f\u0647\u0654 \u062f\u06cc\u06af\u0631\u06cc \u062b\u0628\u062a \u0634\u062f\u0647 \u0627\u0633\u062a.');
+        }
+        throw new ConflictException('\u0634\u0645\u0627\u0631\u0647\u0654 \u0645\u0648\u0628\u0627\u06cc\u0644 \u06cc\u0627 \u06a9\u062f \u0645\u0644\u06cc \u0648\u0627\u0631\u062f\u0634\u062f\u0647 \u0642\u0628\u0644\u0627\u064b \u0628\u0631\u0627\u06cc \u067e\u0631\u0648\u0646\u062f\u0647\u0654 \u062f\u06cc\u06af\u0631\u06cc \u062b\u0628\u062a \u0634\u062f\u0647 \u0627\u0633\u062a.');
+      }
       throw error;
     }
   }
 
-  async detail(id: string) {
+  async createPurchase(driverId: string, input: CreatePurchaseDto, actor: AuthenticatedUser) {
+    requireRole(actor, UserRole.SALES_OPERATIONS);
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Driver" WHERE "id" = ${driverId}::uuid FOR UPDATE`;
+      const driver = await tx.driver.findUnique({ where: { id: driverId }, select: { id: true, archivedAt: true } });
+      if (!driver) throw new NotFoundException('پروندهٔ راننده پیدا نشد.');
+      if (driver.archivedAt) throw new ConflictException('برای پروندهٔ آرشیوشده نمی‌توان خرید جدید ساخت.');
+      const sequence = await tx.driverPurchase.count({ where: { driverId } }) + 1;
+      const purchase = await tx.driverPurchase.create({ data: { driverId, sequence } });
+      await tx.stageDraft.create({
+        data: {
+          driverId,
+          purchaseId: purchase.id,
+          stage: 'NEED_DECLARED',
+          payload: { intentNote: input.intentNote?.trim() || '', productHint: input.productHint?.trim() || '' },
+          updatedById: actor.id,
+        },
+      });
+      await tx.auditEvent.create({
+        data: { driverId, purchaseId: purchase.id, actorId: actor.id, eventType: 'PURCHASE_CREATED', details: { sequence } },
+      });
+      return purchase;
+    }, { isolationLevel: 'Serializable' });
+  }
+
+  async listPurchases(driverId: string) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { id: driverId },
+      select: {
+        id: true,
+        purchases: {
+          orderBy: { sequence: 'asc' },
+          include: {
+            products: { select: { id: true, title: true, quantity: true, saleUnitPrice: true } },
+            drafts: { where: { stage: { in: ['NEED_DECLARED', 'PROFORMA_PAYMENT_RESERVATION', 'CONTRACT_CHEQUE'] } }, select: { stage: true, payload: true } },
+          },
+        },
+      },
+    });
+    if (!driver) throw new NotFoundException('پروندهٔ راننده پیدا نشد.');
+    return driver.purchases.map(({ drafts, products, ...purchase }) => {
+      const hintDraft = drafts.find((draft) => draft.stage === 'NEED_DECLARED');
+      const proforma = drafts.find((draft) => draft.stage === 'PROFORMA_PAYMENT_RESERVATION');
+      const contract = drafts.find((draft) => draft.stage === 'CONTRACT_CHEQUE');
+      const hint = (hintDraft?.payload as JsonObject | undefined)?.productHint;
+      const payloadProducts = (proforma?.payload as JsonObject | undefined)?.products;
+      const titles = products.length ? products.map((product) => product.title)
+        : Array.isArray(payloadProducts) ? payloadProducts.map((row) => String((row as JsonObject).title || '')).filter(Boolean)
+          : typeof hint === 'string' && hint ? [hint] : [];
+      const saleAmount = products.length && products.every((product) => product.saleUnitPrice !== null)
+        ? String(products.reduce((sum, product) => sum + BigInt(product.quantity) * BigInt(product.saleUnitPrice!), 0n))
+        : null;
+      return {
+        ...purchase,
+        label: titles.join('، ') || (typeof hint === 'string' && hint) || `خرید ${purchase.sequence}`,
+        products: products.map((product) => ({ ...product, saleUnitPrice: product.saleUnitPrice === null ? null : String(product.saleUnitPrice) })),
+        saleAmount,
+        contractNumber: typeof (contract?.payload as JsonObject | undefined)?.contractNumber === 'string'
+          ? (contract!.payload as JsonObject).contractNumber as string : null,
+      };
+    });
+  }
+
+  async detail(id: string, purchaseId?: string) {
     const driver = await this.prisma.driver.findUnique({
       where: { id },
       include: {
         drafts: { orderBy: { stage: 'asc' }, include: { updatedBy: { select: { id: true, name: true } } } },
         documents: { where: { deletedAt: null }, orderBy: { uploadedAt: 'desc' }, include: { uploadedBy: { select: { id: true, name: true } } } },
-        auditEvents: { orderBy: { createdAt: 'desc' }, take: 250, include: { actor: { select: { id: true, name: true } } } },
-        products: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+          auditEvents: { orderBy: { createdAt: 'desc' }, take: 250, include: { actor: { select: { id: true, name: true } } } },
+        purchases: { orderBy: { sequence: 'asc' }, include: { drafts: { orderBy: { stage: 'asc' }, include: { updatedBy: { select: { id: true, name: true } } } }, documents: { where: { deletedAt: null }, orderBy: { uploadedAt: 'desc' }, include: { uploadedBy: { select: { id: true, name: true } } } }, products: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }, installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } } } }, auditEvents: { orderBy: { createdAt: 'desc' }, take: 250, include: { actor: { select: { id: true, name: true } } } } } },
         storeSettlement: true,
-        installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } } } },
       },
     });
     if (!driver) throw new NotFoundException('پرونده پیدا نشد.');
+    const purchases = await this.listPurchases(id);
+      purchaseId ||= purchases[0]?.id;
+    const defaultPurchase = driver.purchases[0];
+    if (purchaseId) {
+      const purchase = purchaseId === defaultPurchase?.id ? defaultPurchase : await this.prisma.driverPurchase.findFirst({
+        where: { id: purchaseId, driverId: id },
+        include: {
+          drafts: { orderBy: { stage: 'asc' }, include: { updatedBy: { select: { id: true, name: true } } } },
+          documents: { where: { deletedAt: null }, orderBy: { uploadedAt: 'desc' }, include: { uploadedBy: { select: { id: true, name: true } } } },
+          products: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+          installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } } } },
+        auditEvents: { where: { purchaseId: null }, orderBy: { createdAt: 'desc' }, take: 250, include: { actor: { select: { id: true, name: true } } } },
+        },
+      });
+      if (!purchase) throw new NotFoundException('خرید انتخاب‌شده زیر این پرونده پیدا نشد.');
+      return {
+        ...driver,
+        currentStage: purchase.currentStage,
+        stageStatus: purchase.stageStatus,
+        purchaseId: purchase.id,
+        purchaseSequence: purchase.sequence,
+        purchases,
+        drafts: purchase.drafts,
+        documents: [...driver.documents.filter((document) => document.purchaseId === null), ...purchase.documents],
+        auditEvents: [...purchase.auditEvents, ...driver.auditEvents.filter((event) => event.purchaseId === null)],
+        storeSettlement: driver.storeSettlement ? { ...driver.storeSettlement, amount: String(driver.storeSettlement.amount) } : null,
+        products: purchase.products.map((product) => ({
+          ...product,
+          saleUnitPrice: product.saleUnitPrice === null ? null : String(product.saleUnitPrice),
+          supplyUnitCost: product.supplyUnitCost === null ? null : String(product.supplyUnitCost),
+        })),
+        installments: purchase.installments.map((installment) => ({ ...installment, amount: String(installment.amount) })),
+      };
+    }
     return {
       ...driver,
-      products: driver.products.map((product) => ({
-        ...product,
-        saleUnitPrice: product.saleUnitPrice === null ? null : String(product.saleUnitPrice),
-        supplyUnitCost: product.supplyUnitCost === null ? null : String(product.supplyUnitCost),
-      })),
+      purchases,
       storeSettlement: driver.storeSettlement ? { ...driver.storeSettlement, amount: String(driver.storeSettlement.amount) } : null,
-      installments: driver.installments.map((installment) => ({ ...installment, amount: String(installment.amount) })),
     };
   }
 
-  async saveDraft(id: string, input: SaveDraftDto, actor: AuthenticatedUser) {
+  async saveDraft(id: string, input: SaveDraftDto, actor: AuthenticatedUser, purchaseId?: string) {
     const driver = await this.getActiveDriver(id);
-    const isHistoricalEdit = driver.currentStage === 'COMPLETED' || stages.indexOf(input.stage) < stages.indexOf(driver.currentStage);
-    if (driver.currentStage !== input.stage && !isHistoricalEdit) {
+    const purchase = await this.getActivePurchase(id, purchaseId);
+    const isHistoricalEdit = purchase.currentStage === 'COMPLETED' || stages.indexOf(input.stage) < stages.indexOf(purchase.currentStage);
+    if (purchase.currentStage !== input.stage && !isHistoricalEdit) {
       throw new ConflictException('فقط اطلاعات مرحلهٔ فعلی یا مراحل ثبت‌شدهٔ قبلی قابل ویرایش است.');
     }
     this.assertStageAccess(input.stage, actor);
     const patch = this.sanitizePayload(input.stage, input.payload);
     const profilePatch: Record<string, string | null> = {};
     if (input.stage === 'NEED_DECLARED') {
-      for (const key of ['fullName', 'mobile', 'nationalId', 'productHint']) {
+      for (const key of ['fullName', 'mobile', 'nationalId']) {
         if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
         const value = patch[key];
         profilePatch[key] = typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -374,7 +536,7 @@ export class DriversService {
     }
     try {
       return await this.prisma.$transaction(async (tx) => {
-        const current = await tx.stageDraft.findUnique({ where: { driverId_stage: { driverId: id, stage: input.stage } } });
+        const current = await tx.stageDraft.findUnique({ where: { purchaseId_stage: { purchaseId: purchase.id, stage: input.stage } } });
         if (isHistoricalEdit && !current) throw new ConflictException('برای این مرحله اطلاعات ثبت‌شده‌ای پیدا نشد.');
         const previous = (current?.payload || {}) as JsonObject;
         const merged = { ...previous, ...patch };
@@ -385,13 +547,25 @@ export class DriversService {
         let changedKeys = [...Object.keys(patch).filter((key) => key !== 'products' && JSON.stringify(previous[key]) !== JSON.stringify(patch[key])), ...changedProfileKeys];
         let productsToPersist: ReturnType<DriversService['cleanProducts']> | null = null;
         if (input.stage === 'PROFORMA_PAYMENT_RESERVATION' && Array.isArray(patch.products)) {
-          const canonical = await tx.driverProduct.findMany({ where: { driverId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { title: true, quantity: true, saleUnitPrice: true, supplyUnitCost: true } });
+          const canonical = await tx.driverProduct.findMany({ where: { purchaseId: purchase.id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { title: true, quantity: true, saleUnitPrice: true, supplyUnitCost: true } });
           const complete = patch.products.length > 0 && patch.products.every((item) => {
             const row = item as Record<string, unknown>;
             return Boolean(String(row.title || '').trim()) && Number(row.quantity) > 0 && Number(row.saleUnitPrice) > 0 && Number(row.supplyUnitCost) > 0;
           });
           if (canonical.length || complete) {
-            productsToPersist = this.cleanProducts(patch.products);
+            productsToPersist = isHistoricalEdit
+              ? this.cleanProducts(patch.products, true)
+              : this.cleanProducts(patch.products);
+            if (isHistoricalEdit && productsToPersist.some((product, index) => {
+              const previousSupplyCost = canonical[index]?.supplyUnitCost ?? null;
+              return product.supplyUnitCost === null
+                ? previousSupplyCost !== null
+                : product.supplyUnitCost === 0
+                  ? previousSupplyCost !== 0n
+                  : false;
+            })) {
+              throw new BadRequestException('\u0642\u06cc\u0645\u062a \u062a\u0623\u0645\u06cc\u0646 \u06a9\u0627\u0644\u0627\u06cc \u062c\u062f\u06cc\u062f \u06cc\u0627 \u0648\u06cc\u0631\u0627\u06cc\u0634\u200c\u0634\u062f\u0647 \u0631\u0627 \u0648\u0627\u0631\u062f \u06a9\u0646\u06cc\u062f.');
+            }
             const matches = canonical.length === productsToPersist.length && canonical.every((row, index) => {
               const next = productsToPersist![index];
               return row.title === next.title && row.quantity === next.quantity && row.saleUnitPrice?.toString() === String(next.saleUnitPrice) && row.supplyUnitCost?.toString() === String(next.supplyUnitCost);
@@ -410,14 +584,14 @@ export class DriversService {
         let preservedPaidInstallmentTotal = 0n;
         if (installmentInputsChanged) {
           const existingInstallments = await tx.driverInstallment.findMany({
-            where: { driverId: id },
+            where: { purchaseId: purchase.id },
             orderBy: { number: 'asc' },
             select: { id: true, number: true, amount: true, dueAt: true, paidAt: true, paidById: true },
           });
           if (existingInstallments.length) {
             priorInstallmentTotal = existingInstallments.reduce((sum, installment) => sum + installment.amount, 0n);
             const productsWereEdited = changedKeys.includes('products');
-            const savedProducts = await tx.driverProduct.findMany({ where: { driverId: id }, select: { quantity: true, saleUnitPrice: true } });
+            const savedProducts = await tx.driverProduct.findMany({ where: { purchaseId: purchase.id }, select: { quantity: true, saleUnitPrice: true } });
             let products: { quantity: number; saleUnitPrice: bigint | number | null }[];
             if (productsWereEdited && productsToPersist) {
               products = productsToPersist.map((product) => ({ quantity: product.quantity, saleUnitPrice: BigInt(product.saleUnitPrice) }));
@@ -428,7 +602,7 @@ export class DriversService {
             } else {
               products = savedProducts;
             }
-            const schedule = buildInstallmentRows(id, merged.paymentAmount, merged.paymentDate, products);
+            const schedule = buildInstallmentRows(id, purchase.id, merged.paymentAmount, merged.paymentDate, products);
             const scheduleTotal = schedule.reduce((sum, installment) => sum + installment.amount, 0n);
             const paidTotal = existingInstallments.reduce((sum, installment) => sum + (installment.paidAt ? installment.amount : 0n), 0n);
             preservedPaidInstallmentTotal = paidTotal;
@@ -442,6 +616,7 @@ export class DriversService {
               const scheduledByNumber = new Map(schedule.map((installment) => [installment.number, installment]));
               recalculatedInstallments = unpaid.map((installment, index) => ({
                 driverId: id,
+                purchaseId: purchase.id,
                 number: installment.number,
                 amount: base + (index === unpaid.length - 1 ? remainder : 0n),
                 dueAt: changedKeys.includes('paymentDate')
@@ -465,33 +640,33 @@ export class DriversService {
           if (!updated.count) throw new ConflictException('پیش‌نویس هم‌زمان ویرایش شده؛ اطلاعات تازه را بارگذاری و دوباره ذخیره کنید.');
         } else {
           await tx.stageDraft.create({
-            data: { driverId: id, stage: input.stage, payload: merged as object, version: 1, updatedById: actor.id },
+            data: { driverId: id, purchaseId: purchase.id, stage: input.stage, payload: merged as object, version: 1, updatedById: actor.id },
           });
         }
         if (input.stage === 'PROFORMA_PAYMENT_RESERVATION' && changedKeys.includes('products') && productsToPersist) {
           const corrected = productsToPersist;
-          const existingProducts = await tx.driverProduct.findMany({ where: { driverId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], include: { supplierSettlements: { select: { id: true } } } });
+          const existingProducts = await tx.driverProduct.findMany({ where: { purchaseId: purchase.id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], include: { supplierSettlements: { select: { id: true } } } });
           if (existingProducts.some((product) => product.supplierSettlements.length) && existingProducts.length !== corrected.length) {
             throw new ConflictException('به‌دلیل ثبت تسویهٔ تأمین‌کننده، تعداد کالاهای این پرونده قابل تغییر نیست.');
           }
           for (const [index, product] of corrected.entries()) {
-            const data = { title: product.title, quantity: product.quantity, saleUnitPrice: BigInt(product.saleUnitPrice), supplyUnitCost: BigInt(product.supplyUnitCost) };
+            const data = { title: product.title, quantity: product.quantity, saleUnitPrice: BigInt(product.saleUnitPrice), supplyUnitCost: product.supplyUnitCost === null ? null : BigInt(product.supplyUnitCost) };
             const existing = existingProducts[index];
             if (existing) {
               await tx.driverProduct.update({ where: { id: existing.id }, data });
               if (existing.supplierSettlements.length) await tx.supplierSettlementRecord.updateMany({ where: { productId: existing.id }, data: { productTitleSnapshot: product.title, quantitySnapshot: product.quantity, saleTotalSnapshot: BigInt(product.saleUnitPrice) * BigInt(product.quantity) } });
             } else {
-              await tx.driverProduct.create({ data: { driverId: id, ...data } });
+              await tx.driverProduct.create({ data: { driverId: id, purchaseId: purchase.id, ...data } });
             }
           }
           const removed = existingProducts.slice(corrected.length);
           if (removed.length) await tx.driverProduct.deleteMany({ where: { id: { in: removed.map((product) => product.id) } } });
-          await tx.driver.update({ where: { id }, data: { productHint: corrected.map((product) => product.title).join('، ').slice(0, 160) } });
+          if (purchase.sequence === 1) await tx.driver.update({ where: { id }, data: { productHint: corrected.map((product) => product.title).join('، ').slice(0, 160) } });
         }
         if (input.stage === 'PROFORMA_PAYMENT_RESERVATION'
           && changedKeys.some((key) => ['products', 'paymentAmount', 'paymentDate'].includes(key))) {
           const savedProducts = productsToPersist ?? await tx.driverProduct.findMany({
-            where: { driverId: id }, select: { quantity: true, saleUnitPrice: true },
+            where: { purchaseId: purchase.id }, select: { quantity: true, saleUnitPrice: true },
           });
           const corrected = savedProducts.length || !Array.isArray(merged.products)
             ? savedProducts
@@ -500,6 +675,7 @@ export class DriversService {
           await tx.auditEvent.create({
             data: {
               driverId: id,
+              purchaseId: purchase.id,
               actorId: actor.id,
               eventType: 'FINANCIAL_PRODUCT_CORRECTED',
               details: {
@@ -512,18 +688,19 @@ export class DriversService {
           });
         }
         if (recalculatedInstallments) {
-          await tx.driverInstallment.deleteMany({ where: { driverId: id, paidAt: null } });
+        await tx.driverInstallment.deleteMany({ where: { purchaseId: purchase.id, paidAt: null } });
           if (recalculatedInstallments.length) {
             await tx.driverInstallment.createMany({ data: recalculatedInstallments });
           }
         }
-        const draft = await tx.stageDraft.findUniqueOrThrow({ where: { driverId_stage: { driverId: id, stage: input.stage } } });
+        const draft = await tx.stageDraft.findUniqueOrThrow({ where: { purchaseId_stage: { purchaseId: purchase.id, stage: input.stage } } });
         await tx.auditEvent.create({
           data: {
             driverId: id,
+            purchaseId: purchase.id,
             actorId: actor.id,
             eventType: isHistoricalEdit ? 'STAGE_DRAFT_CORRECTED' : 'STAGE_DRAFT_SAVED',
-            details: { stage: input.stage, changedKeys, version: draft.version, ...(isHistoricalEdit ? { currentStage: driver.currentStage } : {}) },
+            details: { stage: input.stage, changedKeys, version: draft.version, ...(isHistoricalEdit ? { currentStage: purchase.currentStage } : {}) },
           },
         });
         if (recalculatedInstallments) {
@@ -531,6 +708,7 @@ export class DriversService {
           await tx.auditEvent.create({
             data: {
               driverId: id,
+              purchaseId: purchase.id,
               actorId: actor.id,
               eventType: 'INSTALLMENT_PLAN_RECALCULATED',
               details: {
@@ -556,14 +734,15 @@ export class DriversService {
     }
   }
 
-  async action(id: string, input: WorkflowActionDto, actor: AuthenticatedUser) {
+  async action(id: string, input: WorkflowActionDto, actor: AuthenticatedUser, purchaseId?: string) {
     const driver = await this.getActiveDriver(id);
-    const stage = driver.currentStage;
-    const draftRow = await this.prisma.stageDraft.findUnique({ where: { driverId_stage: { driverId: id, stage } } });
+    const purchase = await this.getActivePurchase(id, purchaseId);
+    const stage = purchase.currentStage;
+    const draftRow = await this.prisma.stageDraft.findUnique({ where: { purchaseId_stage: { purchaseId: purchase.id, stage } } });
     const currentPayload = (draftRow?.payload || {}) as JsonObject;
     const actionPayload = input.payload ? this.sanitizePayload(stage, input.payload) : {};
     const payload = { ...currentPayload, ...actionPayload };
-    const oldStatus = driver.stageStatus;
+    const oldStatus = purchase.stageStatus;
     let nextStage: WorkflowStage = stage;
     let nextStatus = 'IN_PROGRESS';
     const action = input.action;
@@ -609,7 +788,20 @@ export class DriversService {
       case 'SUBMIT_PROFORMA':
         requireRole(actor, UserRole.SALES_OPERATIONS);
         this.expectStage(stage, 'PROFORMA_PAYMENT_RESERVATION');
-        if (!await this.hasDocument(id, DocumentCategory.PROFORMA, stage)) throw new UnprocessableEntityException('ابتدا پیش‌فاکتور همین مرحله را بارگذاری کنید.');
+        if (!await this.hasDocument(id, DocumentCategory.PROFORMA, stage, purchase.id)) throw new UnprocessableEntityException('ابتدا پیش‌فاکتور همین مرحله را بارگذاری کنید.');
+        const canonicalProducts = await this.prisma.driverProduct.findMany({
+          where: { purchaseId: purchase.id },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: { title: true, quantity: true, saleUnitPrice: true, supplyUnitCost: true },
+        });
+        if (canonicalProducts.length) {
+          payload.products = canonicalProducts.map((product) => ({
+            title: product.title,
+            quantity: product.quantity,
+            saleUnitPrice: product.saleUnitPrice === null ? '' : String(product.saleUnitPrice),
+            supplyUnitCost: product.supplyUnitCost === null ? '' : String(product.supplyUnitCost),
+          }));
+        }
         if (!Array.isArray(payload.products) || payload.products.length === 0) throw new UnprocessableEntityException('حداقل یک کالا را با تعداد و قیمت‌های آن ثبت کنید.');
         this.cleanProducts(payload.products);
         nonEmptyText(payload.invoiceDate, 'تاریخ پیش‌فاکتور');
@@ -644,7 +836,7 @@ export class DriversService {
       case 'SUBMIT_CONTRACT_CHEQUE':
         requireRole(actor, UserRole.SALES_OPERATIONS);
         this.expectStage(stage, 'CONTRACT_CHEQUE');
-        if (!await this.hasDocument(id, DocumentCategory.CONTRACT) || !await this.hasDocument(id, DocumentCategory.CHEQUE)) {
+        if (!await this.hasDocument(id, DocumentCategory.CONTRACT, stage, purchase.id) || !await this.hasDocument(id, DocumentCategory.CHEQUE, stage, purchase.id)) {
           throw new UnprocessableEntityException('تصویر قرارداد و چک باید هر دو بارگذاری شوند.');
         }
         nextStatus = 'AWAITING_LEGAL_FINANCE_APPROVAL';
@@ -683,22 +875,22 @@ export class DriversService {
     };
     return this.prisma.$transaction(async (tx) => {
       let financialSnapshot: JsonObject = {};
-      const changed = await tx.driver.updateMany({
-        where: { id, currentStage: stage, stageStatus: oldStatus, archivedAt: null },
+      const changed = await tx.driverPurchase.updateMany({
+        where: { id: purchase.id, currentStage: stage, stageStatus: oldStatus, driver: { archivedAt: null } },
         data: { currentStage: nextStage, stageStatus: nextStatus },
       });
       if (!changed.count) throw new ConflictException('پرونده هم‌زمان تغییر کرده؛ اطلاعات تازه را دوباره بارگذاری کنید.');
-      const canonicalProductCount = stage === 'PROFORMA_PAYMENT_RESERVATION' ? await tx.driverProduct.count({ where: { driverId: id } }) : 0;
+      const canonicalProductCount = stage === 'PROFORMA_PAYMENT_RESERVATION' ? await tx.driverProduct.count({ where: { purchaseId: purchase.id } }) : 0;
       const persistedPayload = { ...payload };
       if (canonicalProductCount) delete persistedPayload.products;
       await tx.stageDraft.upsert({
-        where: { driverId_stage: { driverId: id, stage } },
-        create: { driverId: id, stage, payload: persistedPayload as object, version: 1, updatedById: actor.id },
+        where: { purchaseId_stage: { purchaseId: purchase.id, stage } },
+        create: { driverId: id, purchaseId: purchase.id, stage, payload: persistedPayload as object, version: 1, updatedById: actor.id },
         update: { payload: persistedPayload as object, version: { increment: 1 }, updatedById: actor.id },
       });
       if (action === 'SUBMIT_PROFORMA') {
         const products = this.cleanProducts(payload.products);
-        const existingProducts = await tx.driverProduct.findMany({ where: { driverId: id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { title: true, quantity: true, saleUnitPrice: true, supplyUnitCost: true } });
+        const existingProducts = await tx.driverProduct.findMany({ where: { purchaseId: purchase.id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { title: true, quantity: true, saleUnitPrice: true, supplyUnitCost: true } });
         if (existingProducts.length) {
           const matches = existingProducts.length === products.length && existingProducts.every((saved, index) => {
             const submitted = products[index];
@@ -709,6 +901,7 @@ export class DriversService {
           await tx.driverProduct.createMany({
             data: products.map((product) => ({
               driverId: id,
+              purchaseId: purchase.id,
               title: product.title,
               quantity: product.quantity,
               saleUnitPrice: BigInt(product.saleUnitPrice),
@@ -717,8 +910,8 @@ export class DriversService {
           });
         }
         const productTitles = existingProducts.length ? existingProducts.map((product) => product.title) : products.map((product) => product.title);
-        await tx.driver.update({ where: { id }, data: { productHint: productTitles.join('، ').slice(0, 160) } });
-        const savedDraft = await tx.stageDraft.findUnique({ where: { driverId_stage: { driverId: id, stage } } });
+        if (purchase.sequence === 1) await tx.driver.update({ where: { id }, data: { productHint: productTitles.join('، ').slice(0, 160) } });
+        const savedDraft = await tx.stageDraft.findUnique({ where: { purchaseId_stage: { purchaseId: purchase.id, stage } } });
         if (savedDraft?.payload && typeof savedDraft.payload === 'object' && !Array.isArray(savedDraft.payload)) {
           const cleanPayload = { ...(savedDraft.payload as JsonObject) };
           delete cleanPayload.products;
@@ -726,7 +919,7 @@ export class DriversService {
         }
       }
       if (action === 'CONFIRM_INITIAL_PAYMENT') {
-        const savedProducts = await tx.driverProduct.findMany({ where: { driverId: id }, select: { quantity: true, saleUnitPrice: true } });
+        const savedProducts = await tx.driverProduct.findMany({ where: { purchaseId: purchase.id }, select: { quantity: true, saleUnitPrice: true } });
         const products = savedProducts.length ? savedProducts : Array.isArray(payload.products) && payload.products.length > 0
           ? this.cleanProducts(payload.products).map((product) => ({ quantity: product.quantity, saleUnitPrice: BigInt(product.saleUnitPrice) })) : [];
         const saleAmount = products.reduce((sum, product) => sum + BigInt(product.quantity) * BigInt(product.saleUnitPrice || 0), 0n);
@@ -736,7 +929,7 @@ export class DriversService {
           saleAmount: String(saleAmount),
           soldPairs: products.reduce((sum, product) => sum + product.quantity, 0),
         };
-        const installments = buildInstallmentRows(id, payload.paymentAmount, payload.paymentDate, products);
+        const installments = buildInstallmentRows(id, purchase.id, payload.paymentAmount, payload.paymentDate, products);
         if (installments.length) {
           const created = await tx.driverInstallment.createMany({ data: installments, skipDuplicates: true });
           if (created.count > 0) {
@@ -744,6 +937,7 @@ export class DriversService {
             await tx.auditEvent.create({
               data: {
                 driverId: id,
+                purchaseId: purchase.id,
                 actorId: actor.id,
                 eventType: 'INSTALLMENT_PLAN_CREATED',
                 details: { count: created.count, totalAmount: String(totalAmount), initialPayment: String(payload.paymentAmount), dueDates: installments.map((item) => item.dueAt.toISOString().slice(0, 10)) },
@@ -752,54 +946,58 @@ export class DriversService {
           }
         }
       }
-      await tx.auditEvent.create({ data: { driverId: id, actorId: actor.id, eventType: `WORKFLOW_${action}`, details: { ...details, ...financialSnapshot } } });
-      return tx.driver.findUnique({ where: { id } });
+      await tx.auditEvent.create({ data: { driverId: id, purchaseId: purchase.id, actorId: actor.id, eventType: `WORKFLOW_${action}`, details: { ...details, ...financialSnapshot } } });
+      const updatedPurchase = await tx.driverPurchase.findUniqueOrThrow({ where: { id: purchase.id } });
+      return { ...driver, currentStage: updatedPurchase.currentStage, stageStatus: updatedPurchase.stageStatus, purchaseId: purchase.id, purchaseSequence: purchase.sequence };
     });
   }
 
-  async backToPreviousStage(id: string, actor: AuthenticatedUser) {
+  async backToPreviousStage(id: string, actor: AuthenticatedUser, purchaseId?: string) {
     if (!actor.roles.includes(UserRole.SUPER_ADMIN) && !actor.roles.includes(UserRole.SALES_OPERATIONS) && !actor.roles.includes(UserRole.LEGAL_FINANCE)) {
       throw new ForbiddenException('برای بازگرداندن پرونده به مرحلهٔ قبل دسترسی ندارید.');
     }
     const driver = await this.getActiveDriver(id);
-    const currentIndex = stages.indexOf(driver.currentStage);
+    const purchase = await this.getActivePurchase(id, purchaseId);
+    const currentIndex = stages.indexOf(purchase.currentStage);
     if (currentIndex <= 0) throw new BadRequestException('این پرونده مرحلهٔ قبلی ندارد.');
     const previousStage = stages[currentIndex - 1];
     return this.prisma.$transaction(async (tx) => {
-      const changed = await tx.driver.updateMany({
-        where: { id, currentStage: driver.currentStage, stageStatus: driver.stageStatus, archivedAt: null },
+      const changed = await tx.driverPurchase.updateMany({
+        where: { id: purchase.id, currentStage: purchase.currentStage, stageStatus: purchase.stageStatus, driver: { archivedAt: null } },
         data: { currentStage: previousStage, stageStatus: 'IN_PROGRESS' },
       });
       if (!changed.count) throw new ConflictException('وضعیت پرونده هم‌زمان تغییر کرده است؛ اطلاعات را تازه‌سازی و دوباره تلاش کنید.');
       await tx.auditEvent.create({
         data: {
           driverId: id,
+          purchaseId: purchase.id,
           actorId: actor.id,
           eventType: 'WORKFLOW_STAGE_REOPENED',
-          details: { fromStage: driver.currentStage, toStage: previousStage, fromStatus: driver.stageStatus, toStatus: 'IN_PROGRESS' },
+          details: { fromStage: purchase.currentStage, toStage: previousStage, fromStatus: purchase.stageStatus, toStatus: 'IN_PROGRESS' },
         },
       });
-      return tx.driver.findUnique({ where: { id } });
+      return { ...driver, currentStage: previousStage, stageStatus: 'IN_PROGRESS', purchaseId: purchase.id, purchaseSequence: purchase.sequence };
     });
   }
 
-  async createInstallmentPlan(id: string, actor: AuthenticatedUser) {
+  async createInstallmentPlan(id: string, actor: AuthenticatedUser, purchaseId?: string) {
     requireRole(actor, UserRole.LEGAL_FINANCE);
-    const driver = await this.prisma.driver.findUnique({ where: { id }, select: { id: true, currentStage: true } });
+    const driver = await this.prisma.driver.findUnique({ where: { id }, select: { id: true } });
     if (!driver) throw new NotFoundException('پرونده پیدا نشد.');
+    const purchase = await this.getActivePurchase(id, purchaseId);
     return this.prisma.$transaction(async (tx) => {
-      const existingRows = await tx.driverInstallment.findMany({ where: { driverId: id }, orderBy: { number: 'asc' } });
+      const existingRows = await tx.driverInstallment.findMany({ where: { purchaseId: purchase.id }, orderBy: { number: 'asc' } });
       if (existingRows.length >= INSTALLMENT_COUNT) return { created: false, count: existingRows.length };
-      const draft = await tx.stageDraft.findUnique({ where: { driverId_stage: { driverId: id, stage: 'PROFORMA_PAYMENT_RESERVATION' } } });
+      const draft = await tx.stageDraft.findUnique({ where: { purchaseId_stage: { purchaseId: purchase.id, stage: 'PROFORMA_PAYMENT_RESERVATION' } } });
       const payload = (draft?.payload || {}) as JsonObject;
       if (payload.paymentReceivedConfirmed !== true) throw new ConflictException('پرداخت اولیه باید توسط مالی تأیید شود.');
-      const confirmation = await tx.auditEvent.findFirst({ where: { driverId: id, eventType: 'WORKFLOW_CONFIRM_INITIAL_PAYMENT' }, select: { id: true } });
-      const legacyConfirmedStage = isAfterInitialPayment(driver.currentStage);
+      const confirmation = await tx.auditEvent.findFirst({ where: { purchaseId: purchase.id, eventType: 'WORKFLOW_CONFIRM_INITIAL_PAYMENT' }, select: { id: true } });
+      const legacyConfirmedStage = isAfterInitialPayment(purchase.currentStage);
       if (!confirmation && !legacyConfirmedStage) throw new ConflictException('تأیید پرداخت اولیه در تاریخچه پیدا نشد.');
       const products = Array.isArray(payload.products) && payload.products.length > 0
         ? this.cleanProducts(payload.products).map((product) => ({ quantity: product.quantity, saleUnitPrice: BigInt(product.saleUnitPrice) }))
-        : await tx.driverProduct.findMany({ where: { driverId: id }, select: { quantity: true, saleUnitPrice: true } });
-      const installments = buildInstallmentRows(id, payload.paymentAmount, payload.paymentDate, products);
+        : await tx.driverProduct.findMany({ where: { purchaseId: purchase.id }, select: { quantity: true, saleUnitPrice: true } });
+      const installments = buildInstallmentRows(id, purchase.id, payload.paymentAmount, payload.paymentDate, products);
       if (!installments.length) throw new BadRequestException('اطلاعات کالای قیمت‌دار و پرداخت اولیه برای ساخت برنامهٔ قسط کافی نیست.');
       const existingNumbers = new Set(existingRows.map((item) => item.number));
       const missingInstallments = installments.filter((item) => !existingNumbers.has(item.number));
@@ -810,13 +1008,14 @@ export class DriversService {
         await tx.auditEvent.create({
           data: {
             driverId: id,
+            purchaseId: purchase.id,
             actorId: actor.id,
             eventType: 'INSTALLMENT_PLAN_CREATED',
             details: { count: created.count, totalAmount: String(totalAmount), initialPayment, dueDates: installments.map((item) => item.dueAt.toISOString().slice(0, 10)) },
           },
         });
       }
-      const count = await tx.driverInstallment.count({ where: { driverId: id } });
+      const count = await tx.driverInstallment.count({ where: { purchaseId: purchase.id } });
       return { created: created.count > 0, count, totalAmount: String(totalAmount) };
     });
   }
@@ -826,7 +1025,7 @@ export class DriversService {
     const driver = await this.getActiveDriver(id);
     await this.prisma.$transaction(async (tx) => {
       await tx.driver.update({ where: { id }, data: { archivedAt: new Date(), archivedById: actor.id, archiveReason: input.reason?.trim() || null } });
-      await tx.auditEvent.create({ data: { driverId: id, actorId: actor.id, eventType: 'DRIVER_ARCHIVED', details: { reason: input.reason?.trim() || null, stage: driver.currentStage } } });
+      await tx.auditEvent.create({ data: { driverId: id, actorId: actor.id, eventType: 'DRIVER_ARCHIVED', details: { reason: input.reason?.trim() || null } } });
     });
     return { ok: true };
   }
@@ -838,7 +1037,7 @@ export class DriversService {
     if (!driver.archivedAt) throw new ConflictException('پرونده در آرشیو نیست.');
     await this.prisma.$transaction(async (tx) => {
       await tx.driver.update({ where: { id }, data: { archivedAt: null, archivedById: null, archiveReason: null } });
-      await tx.auditEvent.create({ data: { driverId: id, actorId: actor.id, eventType: 'DRIVER_RESTORED', details: { stage: driver.currentStage } } });
+      await tx.auditEvent.create({ data: { driverId: id, actorId: actor.id, eventType: 'DRIVER_RESTORED', details: {} } });
     });
     return { ok: true };
   }
@@ -862,7 +1061,7 @@ export class DriversService {
     return { ...settlement, amount: String(settlement.amount) };
   }
 
-  async recordInstallmentPayment(id: string, installmentId: string, input: RecordInstallmentPaymentDto, actor: AuthenticatedUser) {
+  async recordInstallmentPayment(id: string, installmentId: string, input: RecordInstallmentPaymentDto, actor: AuthenticatedUser, purchaseId?: string) {
     requireRole(actor, UserRole.LEGAL_FINANCE);
     const driver = await this.prisma.driver.findUnique({ where: { id }, select: { id: true } });
     if (!driver) throw new NotFoundException('\u067e\u0631\u0648\u0646\u062f\u0647 \u067e\u06cc\u062f\u0627 \u0646\u0634\u062f.');
@@ -872,13 +1071,18 @@ export class DriversService {
     }).format(new Date());
     if (input.paidAt > todayInTehran) throw new BadRequestException('\u062a\u0627\u0631\u06cc\u062e \u067e\u0631\u062f\u0627\u062e\u062a \u0646\u0645\u06cc\u200c\u062a\u0648\u0627\u0646\u062f \u062f\u0631 \u0622\u06cc\u0646\u062f\u0647 \u0628\u0627\u0634\u062f.');
     return this.prisma.$transaction(async (tx) => {
-      const existing = await tx.driverInstallment.findFirst({ where: { id: installmentId, driverId: id } });
+      if (!purchaseId) {
+        const purchase = await tx.driverPurchase.findFirst({ where: { driverId: id, sequence: 1, driver: { archivedAt: null } } });
+        if (!purchase) throw new NotFoundException('خرید فعال زیر این پرونده پیدا نشد.');
+        purchaseId = purchase.id;
+      }
+      const existing = await tx.driverInstallment.findFirst({ where: { id: installmentId, driverId: id, ...(purchaseId ? { purchaseId } : {}) } });
       if (!existing) throw new NotFoundException('\u0642\u0633\u0637 \u0645\u0648\u0631\u062f\u0646\u0638\u0631 \u067e\u06cc\u062f\u0627 \u0646\u0634\u062f.');
       if (input.amount !== undefined && !existing.paidAt) throw new ConflictException('\u0645\u0628\u0644\u063a \u067e\u0631\u062f\u0627\u062e\u062a\u200c\u0634\u062f\u0647 \u0631\u0627 \u0628\u0631\u0627\u06cc \u0642\u0633\u0637 \u0646\u067e\u0631\u062f\u0627\u062e\u062a\u200c\u0634\u062f\u0647 \u062b\u0628\u062a \u06a9\u0646\u06cc\u062f.');
       const amountChanged = input.amount !== undefined && BigInt(input.amount) !== existing.amount;
       let installmentRows: Array<typeof existing> = [];
       if (amountChanged) {
-        installmentRows = await tx.driverInstallment.findMany({ where: { driverId: id }, orderBy: { number: 'asc' } });
+        installmentRows = await tx.driverInstallment.findMany({ where: { purchaseId: existing.purchaseId }, orderBy: { number: 'asc' } });
         const unpaidRows = installmentRows.filter((row) => !row.paidAt);
         if (!unpaidRows.length) throw new ConflictException('\u0647\u0645\u0647 \u0642\u0633\u0637\u200c\u0647\u0627 \u067e\u0631\u062f\u0627\u062e\u062a \u0634\u062f\u0647\u200c\u0627\u0646\u062f \u0648 \u0645\u0627\u0646\u062f\u0647\u200c\u0627\u06cc \u0628\u0631\u0627\u06cc \u0628\u0627\u0632\u062a\u0648\u0632\u06cc\u0639 \u0646\u0645\u0627\u0646\u062f\u0647 \u0627\u0633\u062a.');
         const planTotal = installmentRows.reduce((sum, row) => sum + row.amount, 0n);
@@ -901,6 +1105,7 @@ export class DriversService {
       await tx.auditEvent.create({
         data: {
           driverId: id,
+          purchaseId: existing.purchaseId,
           actorId: actor.id,
           eventType: amountChanged ? 'INSTALLMENT_PAYMENT_AMOUNT_UPDATED' : existing.paidAt ? 'INSTALLMENT_PAYMENT_UPDATED' : 'INSTALLMENT_PAYMENT_RECORDED',
           details: { installmentId, number: existing.number, previousAmount: String(existing.amount), amount: String(input.amount ?? existing.amount), paidAt: paidAt.toISOString(), ...(amountChanged ? { redistributedUnpaidCount: installmentRows.filter((row) => !row.paidAt).length } : {}) },
@@ -910,7 +1115,7 @@ export class DriversService {
     }, { isolationLevel: 'Serializable' });
   }
 
-  async recordInstallmentContact(id: string, input: { installmentId: string; note: string }, actor: AuthenticatedUser) {
+  async recordInstallmentContact(id: string, input: { installmentId: string; note: string }, actor: AuthenticatedUser, purchaseId?: string) {
     requireRole(actor, UserRole.LEGAL_FINANCE);
     await this.getActiveDriver(id);
     const note = input.note.trim();
@@ -920,8 +1125,8 @@ export class DriversService {
       timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit',
     }).format(new Date());
     const installment = await this.prisma.driverInstallment.findFirst({
-      where: { id: input.installmentId, driverId: id },
-      select: { id: true, number: true, dueAt: true, paidAt: true },
+      where: { id: input.installmentId, driverId: id, ...(purchaseId ? { purchaseId } : {}) },
+      select: { id: true, purchaseId: true, number: true, dueAt: true, paidAt: true },
     });
     if (!installment) throw new NotFoundException('قسط موردنظر پیدا نشد.');
     const daysUntilDue = (Date.parse(`${installment.dueAt.toISOString().slice(0, 10)}T00:00:00.000Z`) - Date.parse(`${today}T00:00:00.000Z`)) / 86_400_000;
@@ -929,9 +1134,10 @@ export class DriversService {
       throw new ConflictException('ثبت یادداشت تماس فقط برای قسط پرداخت‌نشده با سررسید ۳ روز آینده ممکن است.');
     }
 
-    const event = await this.prisma.auditEvent.create({
+      const event = await this.prisma.auditEvent.create({
       data: {
         driverId: id,
+        purchaseId: installment.purchaseId,
         actorId: actor.id,
         eventType: 'INSTALLMENT_CONTACT_ATTEMPT',
         details: {
@@ -953,9 +1159,22 @@ export class DriversService {
     return driver;
   }
 
-  private async hasDocument(driverId: string, category: DocumentCategory, stage?: WorkflowStage) {
+  private async getActivePurchase(driverId: string, purchaseId?: string) {
+    if (!purchaseId) {
+      const purchase = await this.prisma.driverPurchase.findFirst({ where: { driverId, sequence: 1, driver: { archivedAt: null } } });
+      if (!purchase) throw new NotFoundException('خرید فعال زیر این پرونده پیدا نشد.');
+      return purchase;
+    }
+    const purchase = await this.prisma.driverPurchase.findFirst({
+      where: { id: purchaseId, driverId, driver: { archivedAt: null } },
+    });
+    if (!purchase) throw new NotFoundException('خرید فعال زیر این پرونده پیدا نشد.');
+    return purchase;
+  }
+
+  private async hasDocument(driverId: string, category: DocumentCategory, stage?: WorkflowStage, purchaseId?: string) {
     return (await this.prisma.driverDocument.count({
-      where: { driverId, category, deletedAt: null, ...(stage ? { OR: [{ stage }, { stage: null }] } : {}) },
+      where: { driverId, ...(purchaseId ? { purchaseId } : {}), category, deletedAt: null, ...(stage ? { OR: [{ stage }, { stage: null }] } : {}) },
     })) > 0;
   }
 
@@ -1013,7 +1232,9 @@ export class DriversService {
     return number;
   }
 
-  private cleanProducts(value: unknown) {
+  private cleanProducts(value: unknown): { title: string; quantity: number; saleUnitPrice: number; supplyUnitCost: number }[];
+  private cleanProducts(value: unknown, allowUnpricedSupplyCost: true): { title: string; quantity: number; saleUnitPrice: number; supplyUnitCost: number | null }[];
+  private cleanProducts(value: unknown, allowUnpricedSupplyCost = false): { title: string; quantity: number; saleUnitPrice: number; supplyUnitCost: number | null }[] {
     if (!Array.isArray(value) || value.length > 30) throw new BadRequestException('فهرست کالاها معتبر نیست.');
     return value.map((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) throw new BadRequestException('مشخصات یکی از کالاها معتبر نیست.');
@@ -1023,7 +1244,11 @@ export class DriversService {
         title: nonEmptyText(row.title, 'نام کالا'),
         quantity: this.requirePositiveInteger(row.quantity, 'تعداد کالا'),
         saleUnitPrice: positiveMoney(row.saleUnitPrice, 'قیمت فروش هر واحد'),
-        supplyUnitCost: positiveMoney(row.supplyUnitCost, 'قیمت تأمین هر واحد'),
+        supplyUnitCost: allowUnpricedSupplyCost && (row.supplyUnitCost === '' || row.supplyUnitCost === null || row.supplyUnitCost === undefined)
+          ? null
+          : allowUnpricedSupplyCost
+            ? nonNegativeInteger(row.supplyUnitCost, '\u0642\u06cc\u0645\u062a \u062a\u0623\u0645\u06cc\u0646 \u0647\u0631 \u0648\u0627\u062d\u062f', Number.MAX_SAFE_INTEGER)
+            : positiveMoney(row.supplyUnitCost, '\u0642\u06cc\u0645\u062a \u062a\u0623\u0645\u06cc\u0646 \u0647\u0631 \u0648\u0627\u062d\u062f'),
       };
     });
   }

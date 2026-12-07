@@ -19,6 +19,9 @@ export type Driver = {
   products?: ProductLine[];
   storeSettlement?: { amount: string; settledAt: string } | null;
   installments?: DriverInstallment[];
+  purchaseId?: string; purchaseSequence?: number;
+  purchases?: { id: string; sequence: number; currentStage: Stage; stageStatus: string; label: string; products: ProductLine[]; saleAmount: string | null; contractNumber: string | null }[];
+  eligiblePurchaseId?: string | null; eligiblePurchaseSequence?: number | null;
 };
 
 export const stageList: { id: Stage; title: string; compact: string }[] = [

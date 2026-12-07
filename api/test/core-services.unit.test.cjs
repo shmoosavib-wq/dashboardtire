@@ -1,4 +1,4 @@
-const assert = require('node:assert/strict');
+﻿const assert = require('node:assert/strict');
 const test = require('node:test');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -16,27 +16,46 @@ const { dateOnly, hasRole, nonEmptyText, nonNegativeInteger, positiveMoney, requ
 // Unit tests keep Prisma in memory; the smoke suite separately checks these flows against local PostgreSQL.
 const actor = (id, ...roles) => ({ id, name: id, username: id, roles });
 
+test('driver duplicate errors identify the conflicting unique field in Persian', async () => {
+  const cases = [
+    { target: ['mobile'], expected: '\u0627\u06cc\u0646 \u0634\u0645\u0627\u0631\u0647\u0654 \u0645\u0648\u0628\u0627\u06cc\u0644 \u0642\u0628\u0644\u0627\u064b \u0628\u0631\u0627\u06cc \u067e\u0631\u0648\u0646\u062f\u0647\u0654 \u062f\u06cc\u06af\u0631\u06cc \u062b\u0628\u062a \u0634\u062f\u0647 \u0627\u0633\u062a.' },
+    { target: ['nationalId'], expected: '\u06a9\u062f \u0645\u0644\u06cc \u0648\u0627\u0631\u062f\u0634\u062f\u0647 \u0642\u0628\u0644\u0627\u064b \u0628\u0631\u0627\u06cc \u067e\u0631\u0648\u0646\u062f\u0647\u0654 \u062f\u06cc\u06af\u0631\u06cc \u062b\u0628\u062a \u0634\u062f\u0647 \u0627\u0633\u062a.' },
+  ];
+  for (const { target, expected } of cases) {
+    const service = new DriversService({
+      $transaction: async (callback) => callback({
+        driver: { create: async () => { throw { code: 'P2002', meta: { target } }; } },
+      }),
+    });
+    await assert.rejects(
+      service.create({ fullName: 'Test Driver', mobile: '09123456789', nationalId: '1234567890' }, actor('sales', 'SALES_OPERATIONS')),
+      (error) => error instanceof ConflictException && error.message === expected,
+    );
+  }
+});
+
 test('dashboard sales count represents tire pairs sold, not confirmed driver cases', async () => {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const dashboard = new DashboardService({
-    driver: {
-      count: async () => 1,
-      groupBy: async () => [],
-    },
+    driver: { count: async () => 1 },
+    driverPurchase: { groupBy: async () => [] },
     $queryRaw: async () => [{ id: 'event-1' }],
     auditEvent: {
       findMany: async (args) => args.where.id?.in?.includes('event-1') ? [{
-        driverId: 'driver-1', createdAt: new Date(), details: { paymentDate: today },
-        driver: {
+        driverId: 'driver-1', purchaseId: 'purchase-1', createdAt: new Date(), details: { paymentDate: today },
+        purchase: {
           drafts: [{ payload: { products: [{ quantity: 2 }, { quantity: '5' }] } }],
           products: [{ quantity: 2 }, { quantity: 5 }],
         },
       }] : [],
     },
     stageDraft: { findMany: async () => [] },
+    driverInstallment: { findMany: async () => [], aggregate: async () => ({ _sum: { amount: 0n }, _count: { _all: 0 } }) },
+    supplierSettlementRecord: { findMany: async () => [] },
+    driverProduct: { findMany: async () => [] },
   });
 
-  const result = await dashboard.summary('30d', 'daily', actor('sales', 'SALES_OPERATIONS'));
+  const result = await dashboard.summary('30d', 'daily', actor('finance', 'LEGAL_FINANCE'));
   assert.equal(result.totals.salesCount, 7);
   assert.equal(result.series.reduce((sum, day) => sum + day.salesCount, 0), 7);
 });
@@ -44,14 +63,15 @@ test('dashboard sales count represents tire pairs sold, not confirmed driver cas
 test('dashboard uses corrected proforma price and initial payment snapshots', async () => {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const dashboard = new DashboardService({
-    driver: { count: async () => 1, groupBy: async () => [] },
+    driver: { count: async () => 1 },
+    driverPurchase: { groupBy: async () => [] },
     $queryRaw: async () => [{ id: 'event-1' }],
     auditEvent: {
       findMany: async (args) => args.where.id?.in?.includes('event-1') ? [{
-        driverId: 'driver-1', createdAt: new Date(), details: { paymentDate: today, initialPaymentAmount: '50000', saleAmount: '200000', soldPairs: 1 },
-        driver: { drafts: [{ payload: { paymentAmount: '50000', paymentDate: today } }], products: [{ quantity: 1, saleUnitPrice: 200000n }] },
+        driverId: 'driver-1', purchaseId: 'purchase-1', createdAt: new Date(), details: { paymentDate: today, initialPaymentAmount: '50000', saleAmount: '200000', soldPairs: 1 },
+        purchase: { drafts: [{ payload: { paymentAmount: '50000', paymentDate: today } }], products: [{ quantity: 1, saleUnitPrice: 200000n }] },
       }] : args.where.eventType === 'FINANCIAL_PRODUCT_CORRECTED' ? [{
-        driverId: 'driver-1', details: { saleAmount: '500000', soldPairs: 2, initialPaymentAmount: '125000', paymentDate: today },
+        driverId: 'driver-1', purchaseId: 'purchase-1', details: { saleAmount: '500000', soldPairs: 2, initialPaymentAmount: '125000', paymentDate: today },
       }] : [],
     },
     stageDraft: { findMany: async () => [] },
@@ -74,7 +94,7 @@ test('driver search normalizes Arabic and Persian letters and digits before quer
   let listQuery;
   const service = new DriversService({
     $queryRaw: async (query) => { searchQuery = query; return [{ id: 'driver-1' }]; },
-    driver: { findMany: async (query) => { listQuery = query; return [{ id: 'driver-1', drafts: [], products: [] }]; } },
+    driver: { findMany: async (query) => { listQuery = query; return [{ id: 'driver-1', purchases: [{ id: 'purchase-1', sequence: 1, currentStage: 'NEED_DECLARED', stageStatus: 'IN_PROGRESS', drafts: [], products: [] }] }]; } },
   });
 
   await service.list({ search: '\u0646\u064a\u0627\u0632\u064a \u0643\u0648\u062f \u0661\u0662' });
@@ -86,17 +106,7 @@ test('driver search normalizes Arabic and Persian letters and digits before quer
 test('historical delivery cases with confirmed payment appear in installments without a legacy audit event', async () => {
   let query;
   const service = new DriversService({
-    driver: {
-      findMany: async (args) => {
-        query = args;
-        return [{
-          id: 'legacy-driver', fullName: 'Legacy Driver', currentStage: 'DELIVERY_FINAL_DOCS',
-          drafts: [{ payload: { products: [{ title: 'Tire', quantity: 1, saleUnitPrice: '5001' }], paymentAmount: '2000', paymentDate: '2026-09-23', paymentReceivedConfirmed: true } }],
-          products: [{ id: 'product-1', title: 'Tire', quantity: 1, saleUnitPrice: 5001n }],
-          installments: [], auditEvents: [],
-        }];
-      },
-    },
+    driverPurchase: { findMany: async (args) => { query = args; return [{ id: 'purchase-1', sequence: 1, currentStage: 'DELIVERY_FINAL_DOCS', driver: { id: 'legacy-driver', fullName: 'Legacy Driver' }, drafts: [{ payload: { products: [{ title: 'Tire', quantity: 1, saleUnitPrice: '5001' }], paymentAmount: '2000', paymentDate: '2026-09-23', paymentReceivedConfirmed: true } }], products: [{ id: 'product-1', title: 'Tire', quantity: 1, saleUnitPrice: 5001n }], installments: [], auditEvents: [] }]; } },
     auditEvent: { findMany: async () => [] },
   });
 
@@ -107,22 +117,63 @@ test('historical delivery cases with confirmed payment appear in installments wi
   assert.equal(rows[0].initialPaymentAmount, '2000');
 });
 
-test('supplier settlement driver picker includes delivery and completed cases in one API', async () => {
+test('supplier settlement driver picker finds dossiers by purchase stage', async () => {
   let query;
   const service = new SupplierSettlementsService({
-    driver: { findMany: async (args) => { query = args; return [{ id: 'driver-1' }]; } },
+    driver: { findMany: async (args) => { query = args; return [{ id: 'driver-1', fullName: 'Test Driver', mobile: '0912', purchases: [{ id: 'purchase-1', sequence: 1 }] }]; } },
   });
-  assert.deepEqual(await service.eligibleDrivers(), [{ id: 'driver-1' }]);
-  assert.deepEqual(query.where, { OR: [{ currentStage: { in: ['COMPLETED', 'DELIVERY_FINAL_DOCS'] } }, { stageStatus: 'COMPLETED' }] });
-  assert.deepEqual(query.select, { id: true, fullName: true, mobile: true, archivedAt: true });
+  assert.deepEqual(await service.eligibleDrivers(), [{ id: 'driver-1', fullName: 'Test Driver', mobile: '0912', eligiblePurchaseId: 'purchase-1', eligiblePurchaseSequence: 1 }]);
+  assert.deepEqual(query.where, { archivedAt: null, purchases: { some: { currentStage: { in: ['COMPLETED', 'DELIVERY_FINAL_DOCS'] } } } });
+  assert.deepEqual(query.select.purchases.where.currentStage.in, ['COMPLETED', 'DELIVERY_FINAL_DOCS']);
+});
+
+test('supplier settlement list reports remaining debt across all pages using saved and legacy payable data', async () => {
+  const balanceRows = [
+    { quantity: 1, supplyUnitCost: null, supplierPayable: { payableTotal: 1000n }, supplierSettlements: [{ amount: 200n, payableTotalSnapshot: null }] },
+    { quantity: 1, supplyUnitCost: null, supplierPayable: null, supplierSettlements: [{ amount: 600n, payableTotalSnapshot: 500n }] },
+    { quantity: 2, supplyUnitCost: 100n, supplierPayable: null, supplierSettlements: [] },
+    { quantity: 1, supplyUnitCost: null, supplierPayable: null, supplierSettlements: [] },
+  ];
+  const service = new SupplierSettlementsService({
+    driverProduct: {
+      findMany: async (args) => args.select ? balanceRows : [],
+      count: async () => 4,
+    },
+  });
+
+  const result = await service.list(1, 10);
+  assert.equal(result.remainingDebtTotal, '1000');
+});
+
+test('a driver can have concurrent purchases in separate workflow stages and stage counts count each purchase', async () => {
+  const purchases = [
+    { id: 'purchase-proforma', driverId: 'driver-1', sequence: 1, currentStage: 'PROFORMA_PAYMENT_RESERVATION', stageStatus: 'IN_PROGRESS' },
+    { id: 'purchase-delivery', driverId: 'driver-1', sequence: 2, currentStage: 'DELIVERY_FINAL_DOCS', stageStatus: 'IN_PROGRESS' },
+  ];
+  const service = new DriversService({
+    driver: { findMany: async () => [{ id: 'driver-1', fullName: 'Test Driver', purchases }] },
+    driverPurchase: {
+      groupBy: async () => [{ currentStage: 'PROFORMA_PAYMENT_RESERVATION', _count: { _all: 1 } }, { currentStage: 'DELIVERY_FINAL_DOCS', _count: { _all: 1 } }],
+      findMany: async ({ where }) => purchases.filter((purchase) => purchase.currentStage === where.currentStage).map((purchase) => ({ ...purchase, driver: { id: 'driver-1', fullName: 'Test Driver' }, products: [], drafts: [] })),
+    },
+    $queryRaw: async () => [],
+  });
+  const counts = await service.stageCounts();
+  assert.equal(counts.PROFORMA_PAYMENT_RESERVATION, 1);
+  assert.equal(counts.DELIVERY_FINAL_DOCS, 1);
+  const proformaFlow = await service.list({ view: 'flow', stage: 'PROFORMA_PAYMENT_RESERVATION' });
+  const deliveryFlow = await service.list({ view: 'flow', stage: 'DELIVERY_FINAL_DOCS' });
+  assert.equal(proformaFlow.length, 1);
+  assert.equal(deliveryFlow.length, 1);
+  assert.notEqual(proformaFlow[0].purchaseId, deliveryFlow[0].purchaseId);
 });
 
 test('workflow validation accepts Persian numbers and rejects invalid amounts and dates', () => {
-  assert.equal(positiveMoney('۱٬۲۵۰٬۰۰۰', 'amount'), 1250000);
-  assert.equal(positiveMoney('١٢٣', 'amount'), 123);
+  assert.equal(positiveMoney(String.fromCharCode(0x06f1,0x066c,0x06f2,0x06f5,0x06f0,0x066c,0x06f0,0x06f0,0x06f0), 'amount'), 1250000);
+  assert.equal(positiveMoney(String.fromCharCode(0x0661,0x0662,0x0663), 'amount'), 123);
   assert.throws(() => positiveMoney('0', 'amount'), BadRequestException);
   assert.throws(() => positiveMoney('12.5', 'amount'), BadRequestException);
-  assert.equal(nonNegativeInteger('۱٬۲۵۰', 'count'), 1250);
+  assert.equal(nonNegativeInteger(String.fromCharCode(0x06f1,0x066c,0x06f2,0x06f5,0x06f0), 'count'), 1250);
   assert.throws(() => nonNegativeInteger('1e3', 'count'), BadRequestException);
   assert.equal(dateOnly('2026-11-08', 'date').toISOString(), '2026-11-08T12:00:00.000Z');
   assert.throws(() => dateOnly('2026-02-30', 'date'), BadRequestException);
@@ -141,15 +192,16 @@ test('credit review accepts zero trips and transport payments and submits them f
   let driver = { id: 'driver-1', currentStage: 'CREDIT_REVIEW', stageStatus: 'IN_PROGRESS', archivedAt: null };
   let submittedPayload;
   const tx = {
-    driver: {
+    driverPurchase: {
       updateMany: async ({ data }) => { driver = { ...driver, ...data }; return { count: 1 }; },
-      findUnique: async () => driver,
+      findUniqueOrThrow: async () => driver,
     },
     stageDraft: { upsert: async ({ create }) => { submittedPayload = create.payload; } },
     auditEvent: { create: async () => undefined },
   };
   const prisma = {
     driver: { findUnique: async () => driver },
+    driverPurchase: { findFirst: async () => ({ id: "purchase-1", driverId: "driver-1", sequence: 1, currentStage: driver.currentStage || "NEED_DECLARED", stageStatus: driver.stageStatus || "IN_PROGRESS" }) },
     stageDraft: { findUnique: async () => null },
     $transaction: async (callback) => callback(tx),
   };
@@ -174,9 +226,9 @@ test('finance confirmation creates three monthly installments from the remaining
   const draft = { payload: { paymentAmount: '2000', paymentDate: '2026-09-23', paymentReceivedConfirmed: false } };
   let savedDraftPayload;
   const tx = {
-    driver: {
+    driverPurchase: {
       updateMany: async ({ data }) => { driver = { ...driver, ...data }; return { count: 1 }; },
-      findUnique: async () => driver,
+      findUniqueOrThrow: async () => driver,
     },
     stageDraft: { upsert: async ({ update }) => { savedDraftPayload = update.payload; } },
     driverProduct: { count: async () => 0, findMany: async () => [{ quantity: 1, saleUnitPrice: 5001n }] },
@@ -185,6 +237,7 @@ test('finance confirmation creates three monthly installments from the remaining
   };
   const prisma = {
     driver: { findUnique: async () => driver },
+    driverPurchase: { findFirst: async () => ({ id: "purchase-1", driverId: "driver-1", sequence: 1, currentStage: driver.currentStage || "NEED_DECLARED", stageStatus: driver.stageStatus || "IN_PROGRESS" }) },
     stageDraft: { findUnique: async () => draft },
     $transaction: async (callback) => callback(tx),
   };
@@ -210,6 +263,7 @@ test('installment plan repair fills missing rows and stays idempotent', async ()
   let createArgs;
   const auditEvents = [];
   const tx = {
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1' }) },
     driverInstallment: {
       findMany: async () => existingRows,
       count: async () => existingRows.length,
@@ -224,6 +278,7 @@ test('installment plan repair fills missing rows and stays idempotent', async ()
   };
   const service = new DriversService({
     driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', sequence: 1, currentStage: 'DELIVERY_FINAL_DOCS', stageStatus: 'IN_PROGRESS' }) },
     $transaction: async (callback) => callback(tx),
   });
 
@@ -243,6 +298,7 @@ test('submitting the proforma requires a stored proforma for the current stage',
   let documentQuery;
   const service = new DriversService({
     driver: { findUnique: async () => ({ id: 'driver-1', currentStage: 'PROFORMA_PAYMENT_RESERVATION', stageStatus: 'IN_PROGRESS', archivedAt: null }) },
+driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', currentStage: 'PROFORMA_PAYMENT_RESERVATION', stageStatus: 'IN_PROGRESS' }) },
     stageDraft: { findUnique: async () => ({ payload: { invoiceDate: '2026-11-11' } }) },
     driverDocument: { count: async ({ where }) => { documentQuery = where; return 0; } },
   });
@@ -273,7 +329,8 @@ test('driver draft saves merge partial data and audit only changed field names',
     auditEvent: { create: async (args) => audit.push(args) },
   };
   const prisma = {
-    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'APP_VERIFICATION' }) },
+    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'APP_VERIFICATION', purchases: [{ id: 'purchase-1', currentStage: 'APP_VERIFICATION' }] }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', currentStage: 'APP_VERIFICATION', stageStatus: 'IN_PROGRESS' }) },
     $transaction: async (callback) => callback(tx),
   };
   const service = new DriversService(prisma);
@@ -301,7 +358,8 @@ test('previous-stage corrections preserve the current stage and write a correcti
     },
     auditEvent: { create: async (args) => audit.push(args) },
   };
-  const prisma = { driver: { findUnique: async () => driver }, $transaction: async (callback) => callback(tx) };
+  const prisma = { driver: { findUnique: async () => driver },
+    driverPurchase: { findFirst: async () => ({ id: "purchase-1", driverId: "driver-1", sequence: 1, currentStage: driver.currentStage || "NEED_DECLARED", stageStatus: driver.stageStatus || "IN_PROGRESS" }) }, $transaction: async (callback) => callback(tx) };
   const result = await new DriversService(prisma).saveDraft('driver-1', {
     stage: 'APP_VERIFICATION', payload: { ownerVerified: true },
   }, actor('sales', 'SALES_OPERATIONS'));
@@ -320,7 +378,8 @@ test('previous-stage corrections preserve the current stage and write a correcti
 test('previous-stage correction requires a saved draft and remains available on completed dossiers', async () => {
   const tx = { stageDraft: { findUnique: async () => null }, auditEvent: { create: async () => undefined } };
   const active = new DriversService({
-    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'CREDIT_REVIEW' }) },
+    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'CREDIT_REVIEW', purchases: [{ id: 'purchase-1', currentStage: 'CREDIT_REVIEW' }] }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', currentStage: 'CREDIT_REVIEW', stageStatus: 'IN_PROGRESS' }) },
     $transaction: async (callback) => callback(tx),
   });
   await assert.rejects(active.saveDraft('driver-1', {
@@ -331,7 +390,8 @@ test('previous-stage correction requires a saved draft and remains available on 
   let completedUpdate;
   let completedAudit;
   const completed = new DriversService({
-    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'COMPLETED' }) },
+    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'COMPLETED', purchases: [{ id: 'purchase-1', currentStage: 'COMPLETED' }] }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', currentStage: 'COMPLETED', stageStatus: 'COMPLETED' }) },
     $transaction: async (callback) => callback({
       stageDraft: {
         findUnique: async () => completedDraft,
@@ -384,6 +444,7 @@ test('editing a confirmed proforma updates finance snapshot and redistributes un
   };
   const service = new DriversService({
     driver: { findUnique: async () => driver },
+    driverPurchase: { findFirst: async () => ({ id: "purchase-1", driverId: "driver-1", sequence: 1, currentStage: driver.currentStage || "NEED_DECLARED", stageStatus: driver.stageStatus || "IN_PROGRESS" }) },
     $transaction: async (callback) => callback(tx),
   });
 
@@ -391,7 +452,7 @@ test('editing a confirmed proforma updates finance snapshot and redistributes un
     stage: 'PROFORMA_PAYMENT_RESERVATION', payload: { paymentAmount: '132000000', paymentDate: '2026-11-14' },
   }, actor('finance', 'LEGAL_FINANCE'));
 
-  assert.deepEqual(deletedRows, { where: { driverId: 'driver-1', paidAt: null } });
+  assert.deepEqual(deletedRows, { where: { purchaseId: 'purchase-1', paidAt: null } });
   assert.deepEqual(replacementRows.map(({ amount }) => amount), [121000000n, 121000000n]);
   assert.deepEqual(replacementRows.map(({ number }) => number), [2, 3]);
   assert.notEqual(replacementRows[0].dueAt.toISOString(), originalDueDate.toISOString());
@@ -405,10 +466,48 @@ test('editing a confirmed proforma updates finance snapshot and redistributes un
     && event.details.newTotal === '396000000'));
 });
 
+test('historical proforma correction preserves an existing zero supplier cost', async () => {
+  const storedDraft = {
+    id: 'proforma-draft', version: 1,
+    payload: { products: [{ title: 'Tire', quantity: '1', saleUnitPrice: '265320000', supplyUnitCost: '0' }] },
+  };
+  let productUpdate;
+  let savedDraft;
+  const tx = {
+    stageDraft: {
+      findUnique: async () => storedDraft,
+      updateMany: async ({ data }) => { savedDraft = data; return { count: 1 }; },
+      findUniqueOrThrow: async () => ({ ...storedDraft, ...savedDraft, version: 2 }),
+    },
+    driverInstallment: { findMany: async () => [] },
+    driverProduct: {
+      findMany: async ({ include }) => include
+        ? [{ id: 'product-1', title: 'Tire', quantity: 1, saleUnitPrice: 265320000n, supplyUnitCost: 0n, supplierSettlements: [] }]
+        : [{ title: 'Tire', quantity: 1, saleUnitPrice: 265320000n, supplyUnitCost: 0n }],
+      update: async ({ data }) => { productUpdate = data; },
+    },
+    auditEvent: { create: async () => undefined },
+  };
+  const service = new DriversService({
+    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', sequence: 2, currentStage: 'COMPLETED' }) },
+    $transaction: async (callback) => callback(tx),
+  });
+
+  await service.saveDraft('driver-1', {
+    stage: 'PROFORMA_PAYMENT_RESERVATION',
+    payload: { products: [{ title: 'Tire', quantity: '1', saleUnitPrice: '275000000', supplyUnitCost: '0' }] },
+  }, actor('admin', 'SUPER_ADMIN'));
+
+  assert.equal(productUpdate.saleUnitPrice, 275000000n);
+  assert.equal(productUpdate.supplyUnitCost, 0n);
+});
+
 test('driver draft rejects unknown fields before opening a transaction', async () => {
   let transactionOpened = false;
   const service = new DriversService({
-    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'NEED_DECLARED' }) },
+    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'NEED_DECLARED', purchases: [{ id: 'purchase-1', currentStage: 'NEED_DECLARED' }] }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', currentStage: 'NEED_DECLARED', stageStatus: 'IN_PROGRESS' }) },
     $transaction: async () => { transactionOpened = true; },
   });
   await assert.rejects(
@@ -423,15 +522,16 @@ test('workflow action advances with a compare-and-set update and writes an audit
   let upsertedDraft;
   let auditEvent;
   const tx = {
-    driver: {
+    driverPurchase: {
       updateMany: async ({ data }) => { driver = { ...driver, ...data }; return { count: 1 }; },
-      findUnique: async () => driver,
+      findUniqueOrThrow: async () => driver,
     },
     stageDraft: { upsert: async (args) => { upsertedDraft = args.create; } },
     auditEvent: { create: async (args) => { auditEvent = args.data; } },
   };
   const prisma = {
     driver: { findUnique: async () => driver },
+    driverPurchase: { findFirst: async () => ({ id: "purchase-1", driverId: "driver-1", sequence: 1, currentStage: driver.currentStage || "NEED_DECLARED", stageStatus: driver.stageStatus || "IN_PROGRESS" }) },
     stageDraft: { findUnique: async () => null },
     $transaction: async (callback) => callback(tx),
   };
@@ -520,7 +620,9 @@ test('only finance can record an installment payment, stored and audited as a da
   const installment = { id: 'installment-1', driverId: 'driver-1', number: 1, amount: 1000n, paidAt: null };
   const prisma = {
     driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', sequence: 1 }) },
     $transaction: async (callback) => callback({
+      driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1' }) },
       driverInstallment: {
         findFirst: async () => installment,
         updateMany: async (args) => { updateArgs = args; return { count: 1 }; },
@@ -549,6 +651,7 @@ test('correcting a paid installment redistributes the unchanged plan total acros
   ];
   let auditEvent;
   const tx = {
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1' }) },
     driverInstallment: {
       findFirst: async () => ({ ...rows[0] }),
       findMany: async () => rows.map((row) => ({ ...row })),
@@ -560,6 +663,7 @@ test('correcting a paid installment redistributes the unchanged plan total acros
   };
   const prisma = {
     driver: { findUnique: async () => ({ id: 'driver-1' }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', sequence: 1 }) },
     $transaction: async (callback, options) => { assert.equal(options.isolationLevel, 'Serializable'); return callback(tx); },
   };
   const result = await new DriversService(prisma).recordInstallmentPayment('driver-1', 'installment-1', { paidAt: '2020-01-02', amount: 1200 }, actor('finance', 'LEGAL_FINANCE'));
@@ -576,7 +680,7 @@ test('correcting a paid installment redistributes the unchanged plan total acros
 test('document upload rejects a forged PDF signature before writing to storage', async () => {
   let transactionOpened = false;
   const service = new DocumentsService({
-    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'NEED_DECLARED' }) },
+    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'NEED_DECLARED', purchases: [{ id: 'purchase-1', currentStage: 'NEED_DECLARED' }] }) },
     $transaction: async () => { transactionOpened = true; },
   });
   await assert.rejects(service.upload('driver-1', { category: 'PROFORMA' }, {
@@ -592,7 +696,7 @@ test('document upload restores UTF-8 Persian multipart filenames before saving m
   let createArgs;
   let existingDocument = null;
   const prisma = {
-    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'NEED_DECLARED' }) },
+    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'NEED_DECLARED', purchases: [{ id: 'purchase-1', currentStage: 'NEED_DECLARED' }] }) },
     driverDocument: { findFirst: async ({ where }) => { assert.equal(where.OR[0].stage, 'PROFORMA_PAYMENT_RESERVATION'); return existingDocument; } },
     $transaction: async (callback) => callback({
       driverDocument: { create: async (args) => { createArgs = args; existingDocument = { id: 'doc-1' }; return { id: 'doc-1', ...args.data }; } },

@@ -9,6 +9,11 @@ export class CreateDriverDto {
   @IsOptional() @IsString() @Length(0, 1500) intentNote?: string;
 }
 
+export class CreatePurchaseDto {
+  @IsOptional() @IsString() @Length(0, 1500) intentNote?: string;
+  @IsOptional() @IsString() @Length(1, 160) productHint?: string;
+}
+
 export class SaveDraftDto {
   @IsEnum(WorkflowStage) stage!: WorkflowStage;
   @IsObject() payload!: Record<string, unknown>;

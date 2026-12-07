@@ -8,9 +8,10 @@ import { DriversModule } from './drivers/drivers.module';
 import { UsersModule } from './users/users.module';
 import { SupplierSettlementsModule } from './supplier-settlements/supplier-settlements.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { SmsRemindersModule } from './sms-reminders/sms-reminders.module';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, AuditModule, DriversModule, UsersModule, SupplierSettlementsModule, DashboardModule],
+  imports: [DatabaseModule, AuthModule, AuditModule, DriversModule, UsersModule, SupplierSettlementsModule, DashboardModule, SmsRemindersModule],
   providers: [{ provide: APP_GUARD, useClass: CsrfGuard }],
 })
 export class AppModule {}

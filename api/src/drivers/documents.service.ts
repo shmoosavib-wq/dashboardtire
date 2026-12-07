@@ -81,11 +81,13 @@ export class DocumentsService {
     });
   }
 
-  async upload(driverId: string, input: UploadDocumentDto, file: Express.Multer.File, actor: AuthenticatedUser) {
-    const driver = await this.prisma.driver.findUnique({ where: { id: driverId }, select: { id: true, archivedAt: true, currentStage: true } });
+  async upload(driverId: string, input: UploadDocumentDto, file: Express.Multer.File, actor: AuthenticatedUser, purchaseId?: string) {
+    const driver = await this.prisma.driver.findUnique({ where: { id: driverId }, select: { id: true, archivedAt: true, currentStage: true, purchases: { where: purchaseId ? { id: purchaseId } : { sequence: 1 }, select: { id: true, currentStage: true } } } });
     if (!driver) throw new NotFoundException('پرونده پیدا نشد.');
     if (driver.archivedAt) throw new BadRequestException('پرونده آرشیو شده است.');
-    const stage = input.stage || driver.currentStage;
+    const purchase = driver.purchases[0];
+    if (!purchase) throw new NotFoundException('خرید این پرونده پیدا نشد.');
+    const stage = input.stage || purchase.currentStage;
     this.assertUploadAccess(stage, actor);
     if (!file?.buffer?.length) throw new BadRequestException('فایل دریافت نشد.');
     const extension = extname(file.originalname).toLowerCase();
@@ -97,7 +99,7 @@ export class DocumentsService {
     if (input.category === DocumentCategory.CUSTOM && !input.customTitle?.trim()) throw new BadRequestException('برای مدرک متفرقه عنوان وارد کنید.');
     if (input.category !== DocumentCategory.CUSTOM) {
       const existing = await this.prisma.driverDocument.findFirst({
-        where: { driverId, category: input.category, deletedAt: null, OR: [{ stage }, { stage: null }] },
+        where: { driverId, purchaseId: purchase.id, category: input.category, deletedAt: null, OR: [{ stage }, { stage: null }] },
         select: { id: true },
       });
       if (existing) throw new ConflictException('این مدرک برای همین مرحله قبلاً بارگذاری شده است؛ برای جایگزینی، نسخهٔ فعلی را از پرونده حذف کنید.');
@@ -127,6 +129,7 @@ export class DocumentsService {
         const document = await tx.driverDocument.create({
           data: {
             driverId,
+            purchaseId: purchase.id,
             category: input.category,
             stage,
             customTitle: input.category === DocumentCategory.CUSTOM ? input.customTitle!.trim() : null,
@@ -140,6 +143,7 @@ export class DocumentsService {
         await tx.auditEvent.create({
           data: {
             driverId,
+            purchaseId: purchase.id,
             actorId: actor.id,
             eventType: 'DOCUMENT_UPLOADED',
             details: { documentId: document.id, category: input.category, title: document.customTitle, sizeBytes: file.size },
@@ -154,8 +158,8 @@ export class DocumentsService {
     }
   }
 
-  async download(driverId: string, documentId: string, actor: AuthenticatedUser, response: Response) {
-    const doc = await this.prisma.driverDocument.findFirst({ where: { id: documentId, driverId, deletedAt: null } });
+  async download(driverId: string, documentId: string, actor: AuthenticatedUser, response: Response, purchaseId?: string) {
+    const doc = await this.prisma.driverDocument.findFirst({ where: { id: documentId, driverId, deletedAt: null, ...(purchaseId ? { purchaseId } : {}) } });
     if (!doc) throw new NotFoundException('فایل پیدا نشد.');
     const isLiaraObject = doc.storageKey.startsWith('liara/');
     const isLegacySupabaseObject = doc.storageKey.includes('/') && !isLiaraObject;
@@ -200,9 +204,9 @@ export class DocumentsService {
     return response;
   }
 
-  async remove(driverId: string, documentId: string, actor: AuthenticatedUser) {
+  async remove(driverId: string, documentId: string, actor: AuthenticatedUser, purchaseId?: string) {
     const document = await this.prisma.driverDocument.findFirst({
-      where: { id: documentId, driverId, deletedAt: null },
+      where: { id: documentId, driverId, deletedAt: null, ...(purchaseId ? { purchaseId } : {}) },
       select: { id: true, category: true, customTitle: true, originalName: true },
     });
     if (!document) throw new NotFoundException('Ù…Ø¯Ø±Ú© Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.');

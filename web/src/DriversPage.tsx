@@ -27,7 +27,7 @@ const responsible: Record<Stage, string> = {
 };
 
 export default function DriversPage({ mode, user, notify, onOpen, refreshToken, selectedStage, onStageChange }: {
-  mode: Mode; user: User; notify: (message: string) => void; onOpen: (id: string, view?: 'flow' | 'dossier') => void; refreshToken: number;
+  mode: Mode; user: User; notify: (message: string) => void; onOpen: (id: string, view?: 'flow' | 'dossier', purchaseId?: string) => void; refreshToken: number;
   selectedStage: Stage | ''; onStageChange: (stage: Stage | '') => void;
 }) {
   const [drivers, setDrivers] = useState<Driver[]>([]);
@@ -49,7 +49,9 @@ export default function DriversPage({ mode, user, notify, onOpen, refreshToken, 
       const query = new URLSearchParams();
       if (search.trim()) query.set('search', search.trim());
       if (mode === 'flow' && selectedStage) query.set('stage', selectedStage);
+      if (mode === 'flow') query.set('view', 'flow');
       if (mode === 'archive') query.set('archived', 'true');
+      if (mode === 'flow') query.set('view', 'flow');
       const [rows, totals] = await Promise.all([
         api<Driver[]>('/drivers?' + query.toString()),
         api<Partial<Record<Stage, number>>>('/drivers/stage-counts'),
@@ -133,7 +135,7 @@ export default function DriversPage({ mode, user, notify, onOpen, refreshToken, 
             {loading ? <tr><td colSpan={columnCount}><div className="empty-state"><LoadingIndicator label="در حال دریافت پرونده‌ها…" compact /></div></td></tr>
               : drivers.length === 0 ? <tr><td colSpan={columnCount}><div className="empty-state"><div className="empty-mark">⌕</div><b>{search ? 'نتیجه‌ای پیدا نشد' : mode === 'archive' ? 'آرشیو خالی است' : selectedStage ? `پرونده‌ای در مرحلهٔ «${selectedStageName}» نیست` : 'هنوز پرونده‌ای ثبت نشده'}</b><span>{search ? 'نام، شماره موبایل یا کد ملی دیگری را جستجو کنید.' : selectedStage ? 'برای دیدن سایر پرونده‌ها، همهٔ مراحل را انتخاب کنید.' : 'با ثبت متقاضی، پروندهٔ راننده وارد گردش فروش می‌شود.'}</span>{selectedStage && <button className="btn subtle" onClick={() => onStageChange('')}>نمایش همهٔ مراحل</button>}{canCreate && !search && !selectedStage && <button className="btn subtle" onClick={() => setShowCreate(true)}>ثبت متقاضی</button>}</div></td></tr>
               : pageDrivers.map((driver, index) => {
-                return <tr key={driver.id} onDoubleClick={() => onOpen(driver.id)}>
+                return <tr key={driver.id + ':' + (driver.purchaseId || '')} onDoubleClick={() => onOpen(driver.id, mode === 'flow' ? 'flow' : 'dossier', driver.purchaseId)}>
                   <td className="row-number" data-label="ردیف">{faNumber((currentPage - 1) * pageSize + index + 1)}</td><td data-label="راننده"><div className="driver-cell"><span className="driver-avatar">{driver.fullName.slice(0, 1)}</span><div><strong>{driver.fullName}</strong><small>{faDigits(driver.mobile)}</small></div></div></td>
                   <td data-label="کد ملی">{driver.nationalId ? faDigits(driver.nationalId) : '—'}</td>
                   <td data-label="کالا"><span className="driver-product-name">{driver.proformaProducts?.join('، ') || driver.products?.map((product) => product.title).filter(Boolean).join('، ') || driver.productHint || '—'}</span></td>
@@ -144,7 +146,7 @@ export default function DriversPage({ mode, user, notify, onOpen, refreshToken, 
                     : <td className="responsible-cell" data-label="مسئول پیگیری">{responsible[driver.currentStage]}</td>}
                   <td data-label="اقدام"><div className="row-actions">{mode === 'archive' && can(user, 'SUPER_ADMIN') && <button className="btn small subtle" disabled={restoringId === driver.id} onClick={() => void restoreArchivedDriver(driver)}>{restoringId === driver.id ? 'در حال بازگردانی…' : 'بازگردانی به گردش'}</button>}{mode === 'flow' && (driver.currentStage === 'COMPLETED'
                     ? can(user, 'SALES_OPERATIONS', 'LEGAL_FINANCE') && <button className="btn small subtle" disabled={returnBusy} onClick={() => { setReturnError(''); setReturnTarget(driver); }}>بازگشت <span>↶</span></button>
-                    : <button className="btn small row-action" onClick={() => onOpen(driver.id, 'flow')}>اقدام <span>←</span></button>)}<button className="btn small" onClick={() => onOpen(driver.id, 'dossier')}>مشاهده پرونده</button></div></td>
+                    : <button className="btn small row-action" onClick={() => onOpen(driver.id, 'flow', driver.purchaseId)}>اقدام <span>←</span></button>)}<button className="btn small" onClick={() => onOpen(driver.id, 'dossier', driver.purchaseId)}>مشاهده پرونده</button></div></td>
                 </tr>;
               })}
           </tbody>

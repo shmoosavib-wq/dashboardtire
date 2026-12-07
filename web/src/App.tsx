@@ -19,6 +19,7 @@ export default function App() {
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const [section, setSection] = useState<Section>('dashboard');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedPurchaseId, setSelectedPurchaseId] = useState<string | null>(null);
   const [panelMode, setPanelMode] = useState<'flow' | 'dossier'>('flow');
   const [flowStage, setFlowStage] = useState<Stage | ''>('NEED_DECLARED');
   const [driversRefresh, setDriversRefresh] = useState(0);
@@ -84,18 +85,18 @@ export default function App() {
         </header>
         <section className="page-content">
           {viewingDossier && selectedId
-            ? <DriverPanel driverId={selectedId} viewMode="dossier" user={user} notify={flash} onClose={() => setSelectedId(null)} onChanged={() => setDriversRefresh((version) => version + 1)} />
+            ? <DriverPanel key={selectedId + ':' + (selectedPurchaseId || '')} driverId={selectedId} purchaseId={selectedPurchaseId || undefined} onSelectPurchase={setSelectedPurchaseId} viewMode="dossier" user={user} notify={flash} onClose={() => { setSelectedId(null); setSelectedPurchaseId(null); }} onChanged={() => setDriversRefresh((version) => version + 1)} />
             : section === 'dashboard'
               ? <DashboardPage onOpenStage={(stage) => { setSelectedId(null); setSection('flow'); setFlowStage(stage); }} onOpenInstallments={() => { setSelectedId(null); setSection('installments'); }} />
               : section === 'users' && isAdmin
               ? <UsersPage notify={flash} />
               : section === 'audit' && isAdmin ? <AuditPage />
               : section === 'installments' && can(user, 'LEGAL_FINANCE') ? <DriverInstallmentsPage notify={flash} />
-              : section === 'supplier-settlements' && can(user, 'LEGAL_FINANCE') ? <SupplierSettlementsPage notify={flash} onOpenDossier={(id) => { setPanelMode('dossier'); setSelectedId(id); }} />
-              : <DriversPage refreshToken={driversRefresh} mode={section === 'archive' ? 'archive' : section === 'drivers' ? 'drivers' : 'flow'} user={user} notify={flash} selectedStage={flowStage} onStageChange={setFlowStage} onOpen={(id, view) => { setPanelMode(view || (section === 'flow' ? 'flow' : 'dossier')); setSelectedId(id); }} />}
+              : section === 'supplier-settlements' && can(user, 'LEGAL_FINANCE') ? <SupplierSettlementsPage notify={flash} onOpenDossier={(id, purchaseId) => { setSelectedPurchaseId(purchaseId || null); setPanelMode('dossier'); setSelectedId(id); }} />
+              : <DriversPage refreshToken={driversRefresh} mode={section === 'archive' ? 'archive' : section === 'drivers' ? 'drivers' : 'flow'} user={user} notify={flash} selectedStage={flowStage} onStageChange={setFlowStage} onOpen={(id, view, purchaseId) => { setSelectedPurchaseId(purchaseId || null); setPanelMode(view || (section === 'flow' ? 'flow' : 'dossier')); setSelectedId(id); }} />}
         </section>
       </main>
-      {selectedId && panelMode === 'flow' && <DriverPanel driverId={selectedId} viewMode={panelMode} user={user} notify={flash} onClose={() => setSelectedId(null)} onChanged={(stage) => { setDriversRefresh((version) => version + 1); if (stage && panelMode === 'flow') setFlowStage(stage); }} />}
+      {selectedId && panelMode === 'flow' && <DriverPanel key={selectedId + ':' + (selectedPurchaseId || '')} driverId={selectedId} purchaseId={selectedPurchaseId || undefined} viewMode={panelMode} user={user} notify={flash} onClose={() => { setSelectedId(null); setSelectedPurchaseId(null); }} onChanged={(stage) => { setDriversRefresh((version) => version + 1); if (stage && panelMode === 'flow') setFlowStage(stage); }} />}
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
   );

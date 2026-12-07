@@ -35,6 +35,19 @@ enum DocumentCategory {
   CUSTOM
 }
 
+enum SmsReminderType {
+  INTENT_FOLLOW_UP
+  INSTALLMENT_DUE
+}
+
+enum SmsReminderStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
 model User {
   id           String      @id @default(uuid()) @db.Uuid
   name         String
@@ -89,6 +102,8 @@ model Driver {
   products       DriverProduct[]
   storeSettlement StoreSettlement?
   installments   DriverInstallment[]
+  smsReminders   SmsReminderDelivery[]
+  purchases      DriverPurchase[]
 
   @@index([currentStage, archivedAt])
   @@index([fullName])
@@ -98,21 +113,24 @@ model Driver {
 model StageDraft {
   id        String        @id @default(uuid()) @db.Uuid
   driverId  String        @db.Uuid
+  purchaseId String       @db.Uuid
   stage     WorkflowStage
   payload   Json
   version   Int           @default(1)
   updatedById String      @db.Uuid
   updatedAt DateTime      @updatedAt
   driver    Driver        @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  purchase  DriverPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
   updatedBy User          @relation(fields: [updatedById], references: [id])
 
-  @@unique([driverId, stage])
+  @@unique([purchaseId, stage])
   @@index([updatedById, updatedAt])
 }
 
 model DriverDocument {
   id           String           @id @default(uuid()) @db.Uuid
   driverId     String           @db.Uuid
+  purchaseId   String?          @db.Uuid
   category     DocumentCategory
   stage        WorkflowStage?
   customTitle  String?
@@ -124,6 +142,7 @@ model DriverDocument {
   uploadedAt   DateTime         @default(now())
   deletedAt    DateTime?
   driver       Driver           @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  purchase     DriverPurchase?  @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
   uploadedBy   User             @relation(fields: [uploadedById], references: [id])
 
   @@index([driverId, category, deletedAt])
@@ -132,6 +151,7 @@ model DriverDocument {
 model DriverProduct {
   id            String   @id @default(uuid()) @db.Uuid
   driverId      String   @db.Uuid
+  purchaseId    String   @db.Uuid
   title         String
   quantity      Int      @default(1)
   saleUnitPrice BigInt?
@@ -139,10 +159,30 @@ model DriverProduct {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   driver        Driver   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  purchase      DriverPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
   supplierSettlements SupplierSettlementRecord[]
   supplierPayable SupplierPayable?
 
   @@index([driverId])
+}
+
+model DriverPurchase {
+  id           String        @id @default(uuid()) @db.Uuid
+  driverId     String        @db.Uuid
+  sequence     Int
+  currentStage WorkflowStage @default(NEED_DECLARED)
+  stageStatus  String        @default("IN_PROGRESS")
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  driver       Driver        @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  drafts       StageDraft[]
+  documents    DriverDocument[]
+  products     DriverProduct[]
+  installments DriverInstallment[]
+  auditEvents  AuditEvent[]
+
+  @@unique([driverId, sequence])
+  @@index([driverId, currentStage])
 }
 
 model SupplierSettlementRecord {
@@ -193,6 +233,7 @@ model StoreSettlement {
 model DriverInstallment {
   id          String    @id @default(uuid()) @db.Uuid
   driverId    String    @db.Uuid
+  purchaseId  String    @db.Uuid
   number      Int
   amount      BigInt
   dueAt       DateTime
@@ -201,21 +242,44 @@ model DriverInstallment {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   driver      Driver    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  purchase    DriverPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
   paidBy      User?     @relation("InstallmentPaidBy", fields: [paidById], references: [id], onDelete: SetNull)
+  smsReminders SmsReminderDelivery[]
 
-  @@unique([driverId, number])
+  @@unique([purchaseId, number])
   @@index([driverId, dueAt])
   @@index([paidAt, dueAt])
+}
+
+model SmsReminderDelivery {
+  id            String            @id @default(uuid()) @db.Uuid
+  dedupeKey     String            @unique
+  type          SmsReminderType
+  status        SmsReminderStatus @default(PENDING)
+  driverId      String            @db.Uuid
+  installmentId String?           @db.Uuid
+  attempts      Int               @default(0)
+  lastErrorCode String?
+  claimedAt     DateTime?
+  sentAt        DateTime?
+  createdAt     DateTime          @default(now())
+  driver        Driver            @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  installment   DriverInstallment? @relation(fields: [installmentId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([driverId, type, createdAt])
 }
 
 model AuditEvent {
   id        String   @id @default(uuid()) @db.Uuid
   driverId  String?  @db.Uuid
+  purchaseId String? @db.Uuid
   actorId   String?  @db.Uuid
   eventType String
   details   Json
   createdAt DateTime @default(now())
   driver    Driver?  @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  purchase  DriverPurchase? @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
   actor     User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([driverId, createdAt])

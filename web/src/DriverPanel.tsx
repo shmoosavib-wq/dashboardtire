@@ -32,8 +32,8 @@ function actionMissingDocuments(driver: Driver, action: string) {
   return false;
 }
 
-export default function DriverPanel({ driverId, viewMode, user, notify, onClose, onChanged }: {
-  driverId: string; viewMode: 'flow' | 'dossier'; user: User; notify: (message: string) => void; onClose: () => void; onChanged: (stage?: Stage) => void;
+export default function DriverPanel({ driverId, purchaseId: requestedPurchaseId, onSelectPurchase, viewMode, user, notify, onClose, onChanged }: {
+  driverId: string; purchaseId?: string; onSelectPurchase?: (id: string) => void; viewMode: 'flow' | 'dossier'; user: User; notify: (message: string) => void; onClose: () => void; onChanged: (stage?: Stage) => void;
 }) {
   const [driver, setDriver] = useState<Driver | null>(null);
   const [payload, setPayload] = useState<Record<string, unknown>>({});
@@ -51,11 +51,18 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
     const currentPayload = options.preserveCurrentPayload ? payload : undefined;
     setError('');
     try {
-      const value = await api<Driver>('/drivers/' + driverId);
+      const query = requestedPurchaseId ? '?purchaseId=' + encodeURIComponent(requestedPurchaseId) : '';
+      const value = await api<Driver>('/drivers/' + driverId + query);
       if (version !== loadVersion.current) return;
       setDriver(value);
+      if (!requestedPurchaseId && value.purchaseId) onSelectPurchase?.(value.purchaseId);
       const active = value.drafts?.find((item) => item.stage === value.currentStage);
        const nextPayload = { ...(currentPayload ?? active?.payload ?? {}) };
+       if (value.currentStage === 'CREDIT_REVIEW') {
+         for (const field of ['sababarTrips', 'transportPayments', 'suggestedLimit']) {
+           if (nextPayload[field] === undefined || nextPayload[field] === null || nextPayload[field] === '') nextPayload[field] = '0';
+         }
+       }
        if (value.currentStage === 'PROFORMA_PAYMENT_RESERVATION' && value.products?.length) {
          nextPayload.products = value.products.map((product) => ({ title: product.title, quantity: String(product.quantity), saleUnitPrice: product.saleUnitPrice ?? '', supplyUnitCost: product.supplyUnitCost ?? '' }));
        }
@@ -69,7 +76,7 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
     setDriver(null);
     setPayload({});
     void load();
-  }, [driverId, viewMode]);
+  }, [driverId, viewMode, requestedPurchaseId]);
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
@@ -85,7 +92,7 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
     if (!driver) return;
     setBusy(true); setError('');
     try {
-      await api('/drivers/' + driver.id + '/draft', { method: 'PATCH', body: jsonBody({ stage: driver.currentStage, payload }) });
+      await api('/drivers/' + driver.id + '/draft' + (driver.purchaseId ? '?purchaseId=' + encodeURIComponent(driver.purchaseId) : ''), { method: 'PATCH', body: jsonBody({ stage: driver.currentStage, payload }) });
       onChanged(driver.currentStage); onClose(); notify('پیش‌نویس این مرحله ذخیره و پنجره بسته شد.');
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'ذخیره انجام نشد.'); }
     finally { setBusy(false); }
@@ -150,7 +157,7 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
     if (!driver || !editingStage) return;
     setEditBusy(true); setEditError('');
     try {
-      await api('/drivers/' + driver.id + '/draft', { method: 'PATCH', body: jsonBody({ stage: editingStage, payload: editPayload }) });
+      await api('/drivers/' + driver.id + '/draft' + (driver.purchaseId ? '?purchaseId=' + encodeURIComponent(driver.purchaseId) : ''), { method: 'PATCH', body: jsonBody({ stage: editingStage, payload: editPayload }) });
       const editedTitle = stageList.find((item) => item.id === editingStage)?.title || 'مرحله';
       setEditingStage(null);
       await load();
@@ -165,7 +172,7 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
     if (!driver) return;
     setBusy(true); setError('');
     try {
-      const updated = await api<Driver>('/drivers/' + driver.id + '/actions', { method: 'POST', body: jsonBody({ action, payload, note: typeof payload.decisionNote === 'string' && payload.decisionNote.trim() ? payload.decisionNote.trim() : undefined }) });
+      const updated = await api<Driver>('/drivers/' + driver.id + '/actions' + (driver.purchaseId ? '?purchaseId=' + encodeURIComponent(driver.purchaseId) : ''), { method: 'POST', body: jsonBody({ action, payload, note: typeof payload.decisionNote === 'string' && payload.decisionNote.trim() ? payload.decisionNote.trim() : undefined }) });
       onChanged(updated.currentStage); onClose(); notify('اقدام ثبت شد؛ پرونده در مرحلهٔ بعد قرار گرفت.');
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'اقدام انجام نشد.'); }
     finally { setBusy(false); }
@@ -176,9 +183,9 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
     setBusy(true); setError('');
     try {
       if (canEdit && !readOnlyReview && driver.currentStage !== 'COMPLETED') {
-        await api('/drivers/' + driver.id + '/draft', { method: 'PATCH', body: jsonBody({ stage: driver.currentStage, payload }) });
+        await api('/drivers/' + driver.id + '/draft' + (driver.purchaseId ? '?purchaseId=' + encodeURIComponent(driver.purchaseId) : ''), { method: 'PATCH', body: jsonBody({ stage: driver.currentStage, payload }) });
       }
-      const updated = await api<Driver>('/drivers/' + driver.id + '/back', { method: 'POST' });
+      const updated = await api<Driver>('/drivers/' + driver.id + '/back' + (driver.purchaseId ? '?purchaseId=' + encodeURIComponent(driver.purchaseId) : ''), { method: 'POST' });
       onChanged(updated.currentStage); onClose(); notify('پرونده به مرحلهٔ قبل برگشت؛ اطلاعات و مدارک قبلی حفظ شدند.');
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'بازگشت به مرحلهٔ قبل انجام نشد.'); }
     finally { setBusy(false); }
@@ -214,6 +221,21 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
     field.name !== 'paymentReceivedConfirmed' || (financeReview && driver.stageStatus === 'AWAITING_PAYMENT_CONFIRMATION')
   ).filter((field) => field.name !== 'reservationConfirmed' || driver.stageStatus === 'PAYMENT_CONFIRMED_AWAITING_RESERVATION');
   const fileCategories = categoriesFor(driver.currentStage);
+  const selectedPurchase = driver.purchases?.find((item) => item.id === driver.purchaseId);
+
+  async function createPurchase() {
+    if (!can(user, 'SALES_OPERATIONS')) return;
+    setBusy(true); setError('');
+    try {
+      const currentDriver = driver;
+      if (!currentDriver) return;
+      const created = await api<{ id: string }>(`/drivers/${currentDriver.id}/purchases`, { method: 'POST', body: jsonBody({}) });
+      onSelectPurchase?.(created.id);
+      onChanged('NEED_DECLARED');
+      notify('خرید جدید به پرونده اضافه شد.');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'ساخت خرید جدید انجام نشد.'); }
+    finally { setBusy(false); }
+  }
 
   async function doRestore() {
     const currentDriverId = driver?.id;
@@ -230,7 +252,7 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
         <button className="icon-button" onClick={onClose} aria-label="بازگشت">←</button>
         <strong>پرونده راننده</strong>
         <span className="status-pill">{stageList.find((item) => item.id === driver.currentStage)?.compact || 'تکمیل‌شده'}</span>
-        <span className="status-pill">{statusLabel[driver.stageStatus] || statusLabel[driver.currentStage]}</span>
+        <span className="status-pill">خرید {faNumber(driver.purchaseSequence || 1)}</span><span className="status-pill">{statusLabel[driver.stageStatus] || statusLabel[driver.currentStage]}</span>
       </div>
       <div className="dossier-sticky-right">
         {isArchived ? <button className="btn subtle" onClick={() => void doRestore()} disabled={!can(user, 'SUPER_ADMIN') || busy}>بازگردانی پرونده</button> : can(user, 'SALES_OPERATIONS') && <button className="btn danger-ghost" onClick={() => setArchiveOpen(true)}>آرشیو پرونده</button>}
@@ -249,6 +271,10 @@ export default function DriverPanel({ driverId, viewMode, user, notify, onClose,
     </header>
     {error && <div className="alert error">{error}<button className="text-button" onClick={() => void load()}>تلاش دوباره</button></div>}
     <div className="dossier-sections">
+      <section className="dossier-block">
+        <div className="section-head"><div><h3>خریدهای این پرونده</h3><p>مرحله و اطلاعات هر خرید جداگانه نگهداری می‌شود.</p></div>{can(user, 'SALES_OPERATIONS') && !isArchived && <button className="btn primary" disabled={busy} onClick={() => void createPurchase()}>خرید جدید</button>}</div>
+        <div className="purchase-list">{driver.purchases?.map((purchase) => <button type="button" key={purchase.id} className={'purchase-card ' + (purchase.id === driver.purchaseId ? 'active' : '')} onClick={() => onSelectPurchase?.(purchase.id)}><span>خرید {faNumber(purchase.sequence)}</span><strong>{purchase.label}</strong><small>{stageList.find((stage) => stage.id === purchase.currentStage)?.title || 'تکمیل‌شده'} · {statusLabel[purchase.stageStatus] || statusLabel[purchase.currentStage]}</small></button>)}</div>
+      </section>
       <section className="dossier-block dossier-documents"><DocumentsTab driver={driver} user={user} onUploaded={load} notify={notify} /></section>
       {(driver.currentStage === 'DELIVERY_FINAL_DOCS' || driver.currentStage === 'COMPLETED') && !driver.documents?.some((document) => document.category === 'SATISFACTION_VIDEO') && <div className="alert missing-video-warning" role="status">{'\u0648\u06cc\u062f\u0626\u0648\u06cc \u0631\u0636\u0627\u06cc\u062a \u0628\u0627\u0631\u06af\u0630\u0627\u0631\u06cc \u0646\u0634\u062f\u0647'}</div>}
       <div className="dossier-stepper"><div className="stage-line">{stageList.map((stage, index) => { const done = stageIndex > index || driver.currentStage === 'COMPLETED'; const current = stage.id === driver.currentStage; return <div className={'stage-node ' + (done ? 'done ' : '') + (current ? 'current' : '')} key={stage.id}><span>{done ? '✓' : faNumber(index + 1)}</span><small>{stage.compact}</small></div>; })}</div><span className="status-pill">{statusLabel[driver.stageStatus] || statusLabel[driver.currentStage]}</span></div>
