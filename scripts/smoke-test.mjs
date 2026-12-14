@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -103,11 +103,13 @@ async function purchaseDriver(session, purchaseId) {
   return (await request(session, 'GET', `/drivers/${driverId}?purchaseId=${encodeURIComponent(purchaseId)}`)).data;
 }
 
-async function upload(session, category, stage, filename, mime, bytes, { customTitle, expected = [201] } = {}) {
+async function upload(session, category, stage, filename, mime, bytes, { customTitle, expected = [201], purchaseId } = {}) {
   const form = new FormData();
   form.append('file', new Blob([bytes], { type: mime }), filename);
   const title = customTitle ? `&customTitle=${encodeURIComponent(customTitle)}` : '';
-  return request(session, 'POST', `/drivers/${driverId}/documents?category=${category}&stage=${stage}${title}`, { form, expected });
+  const selectedPurchaseId = purchaseId || (await currentDriver(session)).purchaseId;
+  const purchase = selectedPurchaseId ? `&purchaseId=${encodeURIComponent(selectedPurchaseId)}` : '';
+  return request(session, 'POST', `/drivers/${driverId}/documents?category=${category}&stage=${stage}${title}${purchase}`, { form, expected });
 }
 
 async function currentDriver(session) {
@@ -203,6 +205,9 @@ try {
     await action(salesSession, 'SUBMIT_NEED', undefined, [201], secondPurchaseId);
     assert.equal((await currentDriver(salesSession)).currentStage, 'CREDIT_REVIEW');
     assert.equal((await purchaseDriver(salesSession, secondPurchaseId)).currentStage, 'APP_VERIFICATION');
+    const identityPdf = Buffer.from('%PDF-1.4\n%second-purchase-upload\n%%EOF\n');
+    const identityDocument = await upload(salesSession, 'IDENTITY', 'APP_VERIFICATION', 'smoke-identity.pdf', 'application/pdf', identityPdf, { purchaseId: secondPurchaseId });
+    assert.equal(identityDocument.data.purchaseId, secondPurchaseId);
     const [creditFlow, verificationFlow] = await Promise.all([
       request(salesSession, 'GET', '/drivers?view=flow&stage=CREDIT_REVIEW'),
       request(salesSession, 'GET', '/drivers?view=flow&stage=APP_VERIFICATION'),
@@ -234,6 +239,7 @@ try {
     await action(salesSession, 'SUBMIT_PROFORMA', undefined, [422]);
     const forgedPdf = Buffer.from('<html>not a PDF</html>');
     await upload(salesSession, 'PROFORMA', 'PROFORMA_PAYMENT_RESERVATION', 'forged-invoice.pdf', 'application/pdf', forgedPdf, { expected: [422] });
+    await upload(salesSession, 'PROFORMA', 'PROFORMA_PAYMENT_RESERVATION', 'unowned-invoice.pdf', 'application/pdf', pdf, { expected: [404], purchaseId: randomUUID() });
     const uploadedPdf = await upload(salesSession, 'PROFORMA', 'PROFORMA_PAYMENT_RESERVATION', 'smoke-invoice.pdf', 'application/octet-stream', pdf);
     assert.equal(uploadedPdf.data.category, 'PROFORMA');
     assert.equal(uploadedPdf.data.mimeType, 'application/pdf');
