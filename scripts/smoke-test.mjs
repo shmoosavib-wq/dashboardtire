@@ -10,6 +10,9 @@ require('dotenv').config({ path: path.join(root, 'api', '.env') });
 
 const apiUrl = process.env.SABABAR_API_URL || `http://127.0.0.1:${process.env.PORT || 3001}`;
 const appOrigin = process.env.APP_ORIGIN || 'http://127.0.0.1:5174';
+const todayInTehran = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit',
+}).format(new Date());
 const apiHost = new URL(apiUrl).hostname;
 const originHost = new URL(appOrigin).hostname;
 const loopback = (host) => host === 'localhost' || host === '127.0.0.1' || host === '::1';
@@ -235,7 +238,7 @@ try {
   const pdf = Buffer.from('%PDF-1.4\n%smoke-test\n%%EOF\n');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/s7sAAAAASUVORK5CYII=', 'base64');
   await check('proforma requires a valid document and complete product entry', async () => {
-    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { invoiceNumber: 'SMOKE-001', invoiceDate: '1405/08/16', paymentDate: '2026-11-07' });
+    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { invoiceNumber: 'SMOKE-001', invoiceDate: '1405/08/16', paymentDate: todayInTehran });
     await action(salesSession, 'SUBMIT_PROFORMA', undefined, [422]);
     const forgedPdf = Buffer.from('<html>not a PDF</html>');
     await upload(salesSession, 'PROFORMA', 'PROFORMA_PAYMENT_RESERVATION', 'forged-invoice.pdf', 'application/pdf', forgedPdf, { expected: [422] });
@@ -258,12 +261,15 @@ try {
     await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { paymentAmount: '10000000' });
     const partial = await currentDriver(salesSession);
     assert.equal(partial.drafts.find((item) => item.stage === 'PROFORMA_PAYMENT_RESERVATION').payload.paymentAmount, '10000000');
-    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { paymentDate: '2026-11-07', paymentReference: 'SMOKE-PAY-01' });
+    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { paymentDate: todayInTehran, paymentReference: 'SMOKE-PAY-01' });
     await action(salesSession, 'REGISTER_INITIAL_PAYMENT');
     await action(salesSession, 'CONFIRM_INITIAL_PAYMENT', undefined, [403]);
     await action(financeSession, 'CONFIRM_INITIAL_PAYMENT', undefined, [400]);
     await action(financeSession, 'CONFIRM_INITIAL_PAYMENT', { paymentReceivedConfirmed: true });
     assert.equal((await currentDriver(salesSession)).stageStatus, 'PAYMENT_CONFIRMED_AWAITING_RESERVATION');
+    assert.deepEqual((await currentDriver(salesSession)).installments.map((item) => item.amount), ['13333333', '13333333', '13333334']);
+    await saveDraft(salesSession, 'PROFORMA_PAYMENT_RESERVATION', { paymentAmount: '12000000' });
+    assert.deepEqual((await currentDriver(salesSession)).installments.map((item) => item.amount), ['12666666', '12666666', '12666668']);
   });
 
   await check('reservation is registered before advancing to contract stage', async () => {
@@ -318,9 +324,30 @@ try {
     const corrected = await currentDriver(salesSession);
     assert.equal(corrected.currentStage, 'COMPLETED');
     assert.equal(corrected.products[0].saleUnitPrice, '26000000');
-    assert.deepEqual(corrected.installments.map((installment) => installment.amount), ['14000000', '14000000', '14000000']);
+    assert.deepEqual(corrected.installments.map((installment) => installment.amount), ['13333333', '13333333', '13333334']);
     assert.ok(corrected.auditEvents.some((event) => event.eventType === 'STAGE_DRAFT_CORRECTED'));
     assert.ok(corrected.auditEvents.some((event) => event.eventType === 'INSTALLMENT_PLAN_RECALCULATED'));
+  });
+
+  await check('editing a paid installment changes its collected amount only, not later installments', async () => {
+    const before = await request(financeSession, 'GET', '/dashboard/summary?period=30d&granularity=daily');
+    const detailBefore = await currentDriver(salesSession);
+    const initialInstallments = detailBefore.installments;
+    const target = initialInstallments[0];
+    const otherAmounts = initialInstallments.slice(1).map((item) => item.amount);
+    const otherDueDates = initialInstallments.slice(1).map((item) => item.dueAt);
+    await request(financeSession, 'POST', `/drivers/${driverId}/installments/${target.id}/payment?purchaseId=${encodeURIComponent(detailBefore.purchaseId)}`, {
+      body: { paidAt: todayInTehran, amount: Number(target.amount) }, expected: [201],
+    });
+    await request(financeSession, 'POST', `/drivers/${driverId}/installments/${target.id}/payment?purchaseId=${encodeURIComponent(detailBefore.purchaseId)}`, {
+      body: { paidAt: todayInTehran, amount: Number(target.amount) - 90000 }, expected: [201],
+    });
+    const updated = await currentDriver(salesSession);
+    assert.deepEqual(updated.installments.map((item) => item.amount), [String(Number(target.amount) - 90000), ...otherAmounts]);
+    assert.deepEqual(updated.installments.slice(1).map((item) => item.dueAt), otherDueDates);
+    assert.ok(updated.installments[0].paidAt);
+    const after = await request(financeSession, 'GET', '/dashboard/summary?period=30d&granularity=daily');
+    assert.equal(BigInt(after.data.totals.receivedAmount) - BigInt(before.data.totals.receivedAmount), BigInt(Number(target.amount) - 90000));
   });
 
   await check('supplier debt and partial settlement show the correct remaining balance', async () => {
@@ -379,7 +406,7 @@ try {
     const restored = await currentDriver(salesSession);
     assert.equal(restored.archivedAt, null);
     const events = restored.auditEvents.map((event) => event.eventType);
-    for (const event of ['DRIVER_CREATED', 'STAGE_DRAFT_SAVED', 'WORKFLOW_SUBMIT_NEED', 'WORKFLOW_VERIFY_APP', 'WORKFLOW_SUBMIT_CREDIT', 'WORKFLOW_APPROVE_CREDIT', 'WORKFLOW_SUBMIT_PROFORMA', 'WORKFLOW_REGISTER_INITIAL_PAYMENT', 'WORKFLOW_CONFIRM_INITIAL_PAYMENT', 'WORKFLOW_RESERVE_GOODS', 'WORKFLOW_SUBMIT_CONTRACT_CHEQUE', 'WORKFLOW_APPROVE_CONTRACT_CHEQUE', 'WORKFLOW_COMPLETE_DELIVERY', 'DOCUMENT_UPLOADED', 'DOCUMENT_DOWNLOADED', 'STORE_SETTLEMENT_RECORDED', 'DRIVER_ARCHIVED', 'DRIVER_RESTORED']) assert.ok(events.includes(event), `missing audit event ${event}`);
+    for (const event of ['DRIVER_CREATED', 'STAGE_DRAFT_SAVED', 'WORKFLOW_SUBMIT_NEED', 'WORKFLOW_VERIFY_APP', 'WORKFLOW_SUBMIT_CREDIT', 'WORKFLOW_APPROVE_CREDIT', 'WORKFLOW_SUBMIT_PROFORMA', 'WORKFLOW_REGISTER_INITIAL_PAYMENT', 'WORKFLOW_CONFIRM_INITIAL_PAYMENT', 'WORKFLOW_RESERVE_GOODS', 'WORKFLOW_SUBMIT_CONTRACT_CHEQUE', 'WORKFLOW_APPROVE_CONTRACT_CHEQUE', 'WORKFLOW_COMPLETE_DELIVERY', 'INSTALLMENT_PAYMENT_RECORDED', 'INSTALLMENT_PAYMENT_AMOUNT_UPDATED', 'DOCUMENT_UPLOADED', 'DOCUMENT_DOWNLOADED', 'STORE_SETTLEMENT_RECORDED', 'DRIVER_ARCHIVED', 'DRIVER_RESTORED']) assert.ok(events.includes(event), `missing audit event ${event}`);
   });
 } catch (error) {
   console.error(`FAIL after ${passed} checks: ${error instanceof Error ? error.message : String(error)}`);

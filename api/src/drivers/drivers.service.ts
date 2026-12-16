@@ -133,7 +133,7 @@ export class DriversService {
         driver: { select: { id: true, fullName: true, mobile: true, nationalId: true, archivedAt: true, createdAt: true } },
         products: { select: { id: true, title: true, quantity: true, saleUnitPrice: true } },
         drafts: { where: { stage: 'PROFORMA_PAYMENT_RESERVATION' }, select: { payload: true } },
-        installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } } } },
+        installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } }, documents: { where: { category: 'INSTALLMENT_RECEIPT', deletedAt: null }, select: { id: true, originalName: true, mimeType: true, sizeBytes: true, uploadedAt: true }, orderBy: { uploadedAt: 'asc' } } } },
         auditEvents: { where: { eventType: 'WORKFLOW_CONFIRM_INITIAL_PAYMENT' }, select: { id: true, details: true }, take: 1 },
       },
     });
@@ -235,6 +235,7 @@ export class DriversService {
           dueAt: installment.dueAt,
           paidAt: installment.paidAt,
           paidBy: installment.paidBy,
+          receipts: installment.documents,
         })),
       }];
     });
@@ -319,7 +320,7 @@ export class DriversService {
       },
     });
     return drivers.flatMap(({ purchases, ...driver }) => {
-      const purchaseRows = query.view === 'flow' ? purchases : purchases.slice(0, 1);
+      const purchaseRows = query.view === 'flow' || query.view === 'all' ? purchases : purchases.slice(0, 1);
       const purchase = purchaseRows[0];
       if (!purchase) return [{ ...driver, purchases: [] } as any];
       const drafts = purchase.drafts;
@@ -1078,24 +1079,7 @@ export class DriversService {
       }
       const existing = await tx.driverInstallment.findFirst({ where: { id: installmentId, driverId: id, ...(purchaseId ? { purchaseId } : {}) } });
       if (!existing) throw new NotFoundException('\u0642\u0633\u0637 \u0645\u0648\u0631\u062f\u0646\u0638\u0631 \u067e\u06cc\u062f\u0627 \u0646\u0634\u062f.');
-      if (input.amount !== undefined && !existing.paidAt) throw new ConflictException('\u0645\u0628\u0644\u063a \u067e\u0631\u062f\u0627\u062e\u062a\u200c\u0634\u062f\u0647 \u0631\u0627 \u0628\u0631\u0627\u06cc \u0642\u0633\u0637 \u0646\u067e\u0631\u062f\u0627\u062e\u062a\u200c\u0634\u062f\u0647 \u062b\u0628\u062a \u06a9\u0646\u06cc\u062f.');
       const amountChanged = input.amount !== undefined && BigInt(input.amount) !== existing.amount;
-      let installmentRows: Array<typeof existing> = [];
-      if (amountChanged) {
-        installmentRows = await tx.driverInstallment.findMany({ where: { purchaseId: existing.purchaseId }, orderBy: { number: 'asc' } });
-        const unpaidRows = installmentRows.filter((row) => !row.paidAt);
-        if (!unpaidRows.length) throw new ConflictException('\u0647\u0645\u0647 \u0642\u0633\u0637\u200c\u0647\u0627 \u067e\u0631\u062f\u0627\u062e\u062a \u0634\u062f\u0647\u200c\u0627\u0646\u062f \u0648 \u0645\u0627\u0646\u062f\u0647\u200c\u0627\u06cc \u0628\u0631\u0627\u06cc \u0628\u0627\u0632\u062a\u0648\u0632\u06cc\u0639 \u0646\u0645\u0627\u0646\u062f\u0647 \u0627\u0633\u062a.');
-        const planTotal = installmentRows.reduce((sum, row) => sum + row.amount, 0n);
-        const otherPaid = installmentRows.filter((row) => row.paidAt && row.id !== existing.id).reduce((sum, row) => sum + row.amount, 0n);
-        const remaining = planTotal - otherPaid - BigInt(input.amount!);
-        if (remaining < BigInt(unpaidRows.length)) throw new BadRequestException('\u0645\u0628\u0644\u063a \u0642\u0633\u0637 \u0628\u0627 \u0645\u0627\u0646\u062f\u0647\u200c\u0642\u0633\u0637\u200c\u0647\u0627 \u0647\u0645\u062e\u0648\u0627\u0646\u06cc \u0646\u062f\u0627\u0631\u062f.');
-        const baseAmount = remaining / BigInt(unpaidRows.length);
-        const extra = remaining % BigInt(unpaidRows.length);
-        for (const [index, row] of unpaidRows.entries()) {
-          const nextAmount = baseAmount + (index === unpaidRows.length - 1 ? extra : 0n);
-          await tx.driverInstallment.update({ where: { id: row.id }, data: { amount: nextAmount } });
-        }
-      }
       const changed = await tx.driverInstallment.updateMany({
         where: { id: installmentId, driverId: id, paidAt: existing.paidAt, amount: existing.amount },
         data: { paidAt, paidById: actor.id, ...(input.amount !== undefined ? { amount: BigInt(input.amount) } : {}) },
@@ -1108,7 +1092,7 @@ export class DriversService {
           purchaseId: existing.purchaseId,
           actorId: actor.id,
           eventType: amountChanged ? 'INSTALLMENT_PAYMENT_AMOUNT_UPDATED' : existing.paidAt ? 'INSTALLMENT_PAYMENT_UPDATED' : 'INSTALLMENT_PAYMENT_RECORDED',
-          details: { installmentId, number: existing.number, previousAmount: String(existing.amount), amount: String(input.amount ?? existing.amount), paidAt: paidAt.toISOString(), ...(amountChanged ? { redistributedUnpaidCount: installmentRows.filter((row) => !row.paidAt).length } : {}) },
+          details: { installmentId, number: existing.number, previousAmount: String(existing.amount), amount: String(input.amount ?? existing.amount), paidAt: paidAt.toISOString() },
         },
       });
       return { ...updated, amount: String(updated.amount) };

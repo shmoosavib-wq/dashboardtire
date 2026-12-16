@@ -5,7 +5,8 @@ import PersianDatePicker from './driver-panel/PersianDatePicker';
 import TablePagination from './TablePagination';
 import { sortInstallmentCases, type InstallmentSort } from './installment-sorting';
 
-type Installment = { id: string; number: number; amount: string; dueAt: string; paidAt: string | null; paidBy: { id: string; name: string } | null };
+type InstallmentReceipt = { id: string; originalName: string; mimeType: string; sizeBytes: number; uploadedAt: string };
+type Installment = { id: string; number: number; amount: string; dueAt: string; paidAt: string | null; paidBy: { id: string; name: string } | null; receipts: InstallmentReceipt[] };
 type ContactAttempt = { id: string; note: string; createdAt: string; actorName: string; installmentNumbers: number[] };
 type InstallmentDriver = {
   id: string; fullName: string; mobile: string; archivedAt: string | null; createdAt: string;
@@ -59,10 +60,11 @@ function nextUnpaidInstallment(driver: InstallmentDriver) {
 }
 
 function RecordPaymentModal({ driver, installment, onClose, onSaved }: {
-  driver: InstallmentDriver; installment: Installment; onClose: () => void; onSaved: (paidAt: string, amount?: number) => Promise<void>;
+  driver: InstallmentDriver; installment: Installment; onClose: () => void; onSaved: (paidAt: string, amount: number, receipt?: File) => Promise<void>;
 }) {
   const [paidAt, setPaidAt] = useState(installment.paidAt ? isoDate(installment.paidAt) : tehranToday());
   const [amount, setAmount] = useState(installment.amount);
+  const [receipt, setReceipt] = useState<File | undefined>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -73,14 +75,14 @@ function RecordPaymentModal({ driver, installment, onClose, onSaved }: {
       return;
     }
     const numericAmount = Number(asciiDigits(amount).replace(/[^\d]/g, ''));
-    if (installment.paidAt && (!Number.isSafeInteger(numericAmount) || numericAmount < 1 || numericAmount > 1_000_000_000_000_000)) {
+    if (!Number.isSafeInteger(numericAmount) || numericAmount < 1 || numericAmount > 1_000_000_000_000_000) {
       setError('مبلغ پرداخت‌شده باید عددی مثبت و معتبر باشد.');
       return;
     }
     setBusy(true);
     setError('');
     try {
-      await onSaved(paidAt, installment.paidAt ? numericAmount : undefined);
+      await onSaved(paidAt, numericAmount, receipt);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'ثبت تاریخ پرداخت انجام نشد.');
     } finally {
@@ -96,10 +98,12 @@ function RecordPaymentModal({ driver, installment, onClose, onSaved }: {
       </div>
       <div className="installment-payment-context"><span>تاریخ سررسید</span><strong>{displayInstallmentDate(installment.dueAt)}</strong></div>
       <form onSubmit={(event) => void submit(event)}>
-        {installment.paidAt && <label className="field">مبلغ واقعی پرداخت‌شده<input inputMode="numeric" value={formatMoney(amount)} onChange={(event) => setAmount(normalizeIntegerInput(event.target.value))} disabled={busy} aria-label="مبلغ واقعی پرداخت‌شده" /><small>پس از اصلاح، مبلغ قسط‌های پرداخت‌نشده دوباره توزیع می‌شود؛ تاریخ سررسیدشان ثابت می‌ماند.</small></label>}
+        <label className="field">مبلغ قسط (تومان)<input inputMode="numeric" value={formatMoney(amount)} onChange={(event) => setAmount(normalizeIntegerInput(event.target.value))} disabled={busy} aria-label="مبلغ قسط" /><small>مبلغ قسط به‌صورت پیش‌فرض وارد شده است؛ در صورت نیاز می‌توانید آن را ویرایش کنید. این تغییر مبلغ قسط‌های دیگر را عوض نمی‌کند.</small></label>
         <label className="field">تاریخ پرداخت واقعی <PersianDatePicker value={paidAt} onChange={setPaidAt} disabled={busy} /></label>
+        <label className="field">رسید پرداخت (اختیاری)<span className="installment-receipt-control"><input className="installment-receipt-input" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => setReceipt(event.target.files?.[0] || undefined)} /><span aria-hidden="true">↥</span><strong>{receipt?.name || 'انتخاب فایل رسید'}</strong><small>انتخاب فایل</small></span><small>فایل PDF یا تصویر، حداکثر ۲۰ مگابایت.</small></label>
+        {installment.receipts.length > 0 && <div className="installment-receipts"><span>رسیدهای ثبت‌شده</span>{installment.receipts.map((item) => <a key={item.id} href={`/api/drivers/${driver.id}/documents/${item.id}/download?purchaseId=${encodeURIComponent(driver.purchaseId)}`}>{item.originalName}</a>)}</div>}
         {error && <div className="alert error" role="alert">{error}</div>}
-        <div className="modal-actions"><button type="button" className="btn" onClick={onClose} disabled={busy}>انصراف</button><button type="submit" className="btn primary" disabled={busy || !paidAt}>{busy ? 'در حال ثبت…' : installment.paidAt ? 'ذخیره اصلاحات' : 'ذخیره تاریخ پرداخت'}</button></div>
+        <div className="modal-actions"><button type="button" className="btn" onClick={onClose} disabled={busy}>انصراف</button><button type="submit" className="btn primary" disabled={busy || !paidAt}>{busy ? 'در حال ثبت…' : installment.paidAt ? 'ذخیره اصلاحات' : 'ثبت پرداخت'}</button></div>
       </form>
     </section>
   </div>;
@@ -199,15 +203,20 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
   const currentPage = Math.min(page, totalPages);
   const pageDrivers = filteredDrivers.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
-  async function savePayment(paidAt: string, amount?: number) {
+  async function savePayment(paidAt: string, amount: number, receipt?: File) {
     if (!paymentTarget) return;
-    const amountChanged = amount !== undefined && String(amount) !== paymentTarget.installment.amount;
+    const amountChanged = String(amount) !== paymentTarget.installment.amount;
+    if (receipt) {
+      const data = new FormData(); data.append('file', receipt);
+      const query = new URLSearchParams({ purchaseId: paymentTarget.driver.purchaseId });
+      await api(`/drivers/${paymentTarget.driver.id}/installments/${paymentTarget.installment.id}/receipt?${query}`, { method: 'POST', body: data });
+    }
     await api(`/drivers/${paymentTarget.driver.id}/installments/${paymentTarget.installment.id}/payment?purchaseId=${encodeURIComponent(paymentTarget.driver.purchaseId)}`, {
-      method: 'POST', body: jsonBody({ paidAt, ...(amount !== undefined ? { amount } : {}) }),
+      method: 'POST', body: jsonBody({ paidAt, amount }),
     });
     setPaymentTarget(null);
     await load();
-    notify(amountChanged ? 'مبلغ پرداخت‌شده اصلاح و ماندهٔ اقساط بازتوزیع شد.' : 'تاریخ پرداخت قسط ثبت شد.');
+    notify(amountChanged ? 'مبلغ قسط و وصولی ثبت شد.' : 'تاریخ پرداخت قسط ثبت شد.');
   }
 
   async function saveContact(note: string) {

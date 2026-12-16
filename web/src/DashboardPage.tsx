@@ -49,7 +49,8 @@ const eventTitles: Record<string, string> = {
   WORKFLOW_COMPLETE_DELIVERY: 'تحویل پرونده تکمیل شد',
   INSTALLMENT_PAYMENT_RECORDED: 'پرداخت قسط ثبت شد',
   INSTALLMENT_PAYMENT_UPDATED: 'تاریخ پرداخت قسط اصلاح شد',
-  INSTALLMENT_PAYMENT_AMOUNT_UPDATED: 'مبلغ پرداخت‌شده و ماندهٔ اقساط اصلاح شد',
+  INSTALLMENT_PAYMENT_AMOUNT_UPDATED: 'مبلغ قسط و وصولی ثبت یا اصلاح شد',
+  INSTALLMENT_RECEIPT_UPLOADED: 'رسید پرداخت قسط بارگذاری شد',
 };
 
 function localizeKey(key: string, mode: Granularity, full = false) {

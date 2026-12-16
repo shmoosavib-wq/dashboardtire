@@ -3,7 +3,7 @@ const test = require('node:test');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { BadRequestException, ConflictException, ForbiddenException, HttpException, UnprocessableEntityException } = require('@nestjs/common');
+const { BadRequestException, ConflictException, ForbiddenException, HttpException, NotFoundException, UnprocessableEntityException } = require('@nestjs/common');
 const { AuditQueryService } = require('../dist/audit/audit.service.js');
 const { AuthService } = require('../dist/auth/auth.service.js');
 const { DocumentsService } = require('../dist/drivers/documents.service.js');
@@ -58,6 +58,27 @@ test('dashboard sales count represents tire pairs sold, not confirmed driver cas
   const result = await dashboard.summary('30d', 'daily', actor('finance', 'LEGAL_FINANCE'));
   assert.equal(result.totals.salesCount, 7);
   assert.equal(result.series.reduce((sum, day) => sum + day.salesCount, 0), 7);
+});
+
+test('dashboard received total uses the entered amount of a paid installment', async () => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const dashboard = new DashboardService({
+    driver: { count: async () => 0 },
+    driverPurchase: { groupBy: async () => [] },
+    $queryRaw: async () => [],
+    auditEvent: { findMany: async () => [] },
+    stageDraft: { findMany: async () => [] },
+    driverInstallment: {
+      findMany: async (args) => args.where.paidAt?.gte ? [{ amount: 910n, paidAt: new Date(`${today}T08:00:00.000Z`) }] : [],
+      aggregate: async () => ({ _sum: { amount: 0n }, _count: { _all: 0 } }),
+    },
+    supplierSettlementRecord: { findMany: async () => [] },
+    driverProduct: { findMany: async () => [] },
+  });
+
+  const result = await dashboard.summary('30d', 'daily', actor('finance', 'LEGAL_FINANCE'));
+  assert.equal(result.totals.receivedAmount, '910');
+  assert.equal(result.series.find((row) => row.key === today).receivedAmount, '910');
 });
 
 test('dashboard uses corrected proforma price and initial payment snapshots', async () => {
@@ -642,7 +663,7 @@ test('only finance can record an installment payment, stored and audited as a da
   await assert.rejects(service.recordInstallmentPayment('driver-1', 'installment-1', { paidAt: '2020-01-02T03:04:00.000Z' }, actor('finance', 'LEGAL_FINANCE')), BadRequestException);
 });
 
-test('correcting a paid installment redistributes the unchanged plan total across unpaid installments', async () => {
+test('correcting a paid installment leaves all other installment amounts and due dates unchanged', async () => {
   const paidAt = new Date('2020-01-02T12:00:00.000Z');
   const rows = [
     { id: 'installment-1', driverId: 'driver-1', number: 1, amount: 1000n, paidAt, dueAt: new Date('2020-01-02T12:00:00.000Z') },
@@ -654,8 +675,6 @@ test('correcting a paid installment redistributes the unchanged plan total acros
     driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1' }) },
     driverInstallment: {
       findFirst: async () => ({ ...rows[0] }),
-      findMany: async () => rows.map((row) => ({ ...row })),
-      update: async ({ where, data }) => { Object.assign(rows.find((row) => row.id === where.id), data); },
       updateMany: async ({ data }) => { Object.assign(rows[0], data); return { count: 1 }; },
       findUniqueOrThrow: async () => rows[0],
     },
@@ -668,13 +687,45 @@ test('correcting a paid installment redistributes the unchanged plan total acros
   };
   const result = await new DriversService(prisma).recordInstallmentPayment('driver-1', 'installment-1', { paidAt: '2020-01-02', amount: 1200 }, actor('finance', 'LEGAL_FINANCE'));
   assert.equal(result.amount, '1200');
-  assert.deepEqual(rows.map((row) => row.amount), [1200n, 900n, 900n]);
-  assert.equal(rows.reduce((sum, row) => sum + row.amount, 0n), 3000n);
+  assert.deepEqual(rows.map((row) => row.amount), [1200n, 1000n, 1000n]);
+  assert.equal(rows.reduce((sum, row) => sum + row.amount, 0n), 3200n);
   assert.equal(rows[1].dueAt.toISOString(), '2020-02-02T12:00:00.000Z');
   assert.equal(rows[2].dueAt.toISOString(), '2020-03-02T12:00:00.000Z');
   assert.equal(auditEvent.eventType, 'INSTALLMENT_PAYMENT_AMOUNT_UPDATED');
   assert.equal(auditEvent.details.previousAmount, '1000');
   assert.equal(auditEvent.details.amount, '1200');
+});
+
+test('recording a lower installment payment changes only that installment amount', async () => {
+  const rows = [1, 2, 3].map((number) => ({
+    id: `installment-${number}`, driverId: 'driver-1', purchaseId: 'purchase-1', number,
+    amount: number === 3 ? 1001n : 1000n, paidAt: null, dueAt: new Date(`2020-0${number + 1}-02T12:00:00.000Z`),
+  }));
+  let auditEvent;
+  const tx = {
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1' }) },
+    driverInstallment: {
+      findFirst: async () => ({ ...rows[0] }),
+      updateMany: async ({ where, data }) => { Object.assign(rows.find((row) => row.id === where.id), data); return { count: 1 }; },
+      findUniqueOrThrow: async ({ where }) => rows.find((row) => row.id === where.id),
+    },
+    auditEvent: { create: async ({ data }) => { auditEvent = data; } },
+  };
+  const prisma = {
+    driver: { findUnique: async () => ({ id: 'driver-1' }) },
+    driverPurchase: { findFirst: async () => ({ id: 'purchase-1', driverId: 'driver-1', sequence: 1 }) },
+    $transaction: async (callback, options) => { assert.equal(options.isolationLevel, 'Serializable'); return callback(tx); },
+  };
+  const result = await new DriversService(prisma).recordInstallmentPayment('driver-1', 'installment-1', { paidAt: '2020-01-02', amount: 910 }, actor('finance', 'LEGAL_FINANCE'));
+  assert.equal(result.amount, '910');
+  assert.deepEqual(rows.map((row) => row.amount), [910n, 1000n, 1001n]);
+  assert.equal(rows.reduce((sum, row) => sum + row.amount, 0n), 2911n);
+  assert.equal(rows[1].dueAt.toISOString(), '2020-03-02T12:00:00.000Z');
+  assert.equal(rows[2].dueAt.toISOString(), '2020-04-02T12:00:00.000Z');
+  assert.equal(auditEvent.eventType, 'INSTALLMENT_PAYMENT_AMOUNT_UPDATED');
+  assert.equal(auditEvent.details.previousAmount, '1000');
+  assert.equal(auditEvent.details.amount, '910');
+  assert.equal(Object.hasOwn(auditEvent.details, 'redistributedUnpaidCount'), false);
 });
 
 test('document upload rejects a forged PDF signature before writing to storage', async () => {
@@ -714,6 +765,40 @@ test('document upload restores UTF-8 Persian multipart filenames before saving m
     await service.upload('driver-1', { category: 'PROFORMA', stage: 'PROFORMA_PAYMENT_RESERVATION' }, file, actor('sales', 'SALES_OPERATIONS'));
     assert.equal(createArgs.data.originalName, expectedName);
     await assert.rejects(service.upload('driver-1', { category: 'PROFORMA', stage: 'PROFORMA_PAYMENT_RESERVATION' }, file, actor('sales', 'SALES_OPERATIONS')), ConflictException);
+  } finally {
+    if (previousStorageDir === undefined) delete process.env.FILE_STORAGE_DIR;
+    else process.env.FILE_STORAGE_DIR = previousStorageDir;
+    await rm(storageDir, { recursive: true, force: true });
+  }
+});
+
+test('installment receipt upload is finance-only and binds the receipt to the scoped purchase installment', async () => {
+  const previousStorageDir = process.env.FILE_STORAGE_DIR;
+  const storageDir = await mkdtemp(join(tmpdir(), 'bnpl-receipt-'));
+  process.env.FILE_STORAGE_DIR = storageDir;
+  let createArgs;
+  let auditEvent;
+  const prisma = {
+    driver: { findUnique: async () => ({ id: 'driver-1', archivedAt: null, currentStage: 'COMPLETED', purchases: [{ id: 'purchase-1', currentStage: 'COMPLETED' }] }) },
+    driverInstallment: { findFirst: async ({ where }) => where.id === 'installment-1' && where.purchaseId === 'purchase-1' ? { id: 'installment-1' } : null },
+    $transaction: async (callback) => callback({
+      driverDocument: { create: async ({ data }) => { createArgs = { data }; return { id: 'receipt-1', ...data }; } },
+      auditEvent: { create: async ({ data }) => { auditEvent = data; } },
+    }),
+  };
+  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const file = { originalname: 'receipt.png', mimetype: 'image/png', size: image.length, buffer: image };
+  try {
+    const service = new DocumentsService(prisma);
+    await assert.rejects(service.upload('driver-1', { category: 'INSTALLMENT_RECEIPT', installmentId: 'installment-1', purchaseId: 'purchase-1' }, file, actor('sales', 'SALES_OPERATIONS'), 'purchase-1'), ForbiddenException);
+    await assert.rejects(service.upload('driver-1', { category: 'INSTALLMENT_RECEIPT', installmentId: 'other-installment', purchaseId: 'purchase-1' }, file, actor('finance', 'LEGAL_FINANCE'), 'purchase-1'), NotFoundException);
+    const result = await service.upload('driver-1', { category: 'INSTALLMENT_RECEIPT', installmentId: 'installment-1', purchaseId: 'purchase-1' }, file, actor('finance', 'LEGAL_FINANCE'), 'purchase-1');
+    assert.equal(result.id, 'receipt-1');
+    assert.equal(createArgs.data.driverId, 'driver-1');
+    assert.equal(createArgs.data.purchaseId, 'purchase-1');
+    assert.equal(createArgs.data.installmentId, 'installment-1');
+    assert.equal(createArgs.data.category, 'INSTALLMENT_RECEIPT');
+    assert.equal(auditEvent.eventType, 'INSTALLMENT_RECEIPT_UPLOADED');
   } finally {
     if (previousStorageDir === undefined) delete process.env.FILE_STORAGE_DIR;
     else process.env.FILE_STORAGE_DIR = previousStorageDir;

@@ -82,22 +82,40 @@ export class DocumentsService {
   }
 
   async upload(driverId: string, input: UploadDocumentDto, file: Express.Multer.File, actor: AuthenticatedUser, purchaseId?: string) {
+    const isInstallmentReceipt = input.category === DocumentCategory.INSTALLMENT_RECEIPT;
+    if (isInstallmentReceipt) {
+      if (!input.installmentId) throw new BadRequestException('برای رسید، قسط را مشخص کنید.');
+      if (!hasRole(actor, 'LEGAL_FINANCE') && !hasRole(actor, 'SUPER_ADMIN')) {
+        throw new ForbiddenException('برای بارگذاری رسید قسط دسترسی ندارید.');
+      }
+    } else if (input.installmentId) {
+      throw new BadRequestException('شناسهٔ قسط فقط برای رسید پرداخت معتبر است.');
+    }
     const driver = await this.prisma.driver.findUnique({ where: { id: driverId }, select: { id: true, archivedAt: true, currentStage: true, purchases: { where: purchaseId ? { id: purchaseId } : { sequence: 1 }, select: { id: true, currentStage: true } } } });
     if (!driver) throw new NotFoundException('پرونده پیدا نشد.');
     if (driver.archivedAt) throw new BadRequestException('پرونده آرشیو شده است.');
     const purchase = driver.purchases[0];
     if (!purchase) throw new NotFoundException('خرید این پرونده پیدا نشد.');
-    const stage = input.stage || purchase.currentStage;
-    this.assertUploadAccess(stage, actor);
+    const stage = isInstallmentReceipt ? null : input.stage || purchase.currentStage;
+    if (isInstallmentReceipt) {
+      const installment = await this.prisma.driverInstallment.findFirst({
+        where: { id: input.installmentId, driverId, purchaseId: purchase.id },
+        select: { id: true },
+      });
+      if (!installment) throw new NotFoundException('قسط این خرید پیدا نشد.');
+    } else {
+      this.assertUploadAccess(stage!, actor);
+    }
     if (!file?.buffer?.length) throw new BadRequestException('فایل دریافت نشد.');
     const extension = extname(file.originalname).toLowerCase();
     const mime = EXTENSION_MIME[extension] || file.mimetype.toLowerCase();
     const max = input.category === 'SATISFACTION_VIDEO' ? Number(process.env.MAX_VIDEO_BYTES || 157286400) : Number(process.env.MAX_DOCUMENT_BYTES || 20971520);
+    if (isInstallmentReceipt && mime === 'video/mp4') throw new UnprocessableEntityException('برای رسید قسط فقط PDF یا تصویر مجاز است.');
     if (!MIME_EXTENSIONS[mime]?.includes(extension)) throw new UnprocessableEntityException('فقط PDF، JPG، PNG یا MP4 مجاز است.');
     if (file.size > max) throw new UnprocessableEntityException('حجم فایل از حد مجاز بیشتر است.');
     if (!validateSignature(mime, file.buffer)) throw new UnprocessableEntityException('محتوای فایل با نوع اعلام‌شده سازگار نیست.');
     if (input.category === DocumentCategory.CUSTOM && !input.customTitle?.trim()) throw new BadRequestException('برای مدرک متفرقه عنوان وارد کنید.');
-    if (input.category !== DocumentCategory.CUSTOM) {
+    if (input.category !== DocumentCategory.CUSTOM && !isInstallmentReceipt) {
       const existing = await this.prisma.driverDocument.findFirst({
         where: { driverId, purchaseId: purchase.id, category: input.category, deletedAt: null, OR: [{ stage }, { stage: null }] },
         select: { id: true },
@@ -130,6 +148,7 @@ export class DocumentsService {
           data: {
             driverId,
             purchaseId: purchase.id,
+            installmentId: isInstallmentReceipt ? input.installmentId : null,
             category: input.category,
             stage,
             customTitle: input.category === DocumentCategory.CUSTOM ? input.customTitle!.trim() : null,
@@ -145,7 +164,7 @@ export class DocumentsService {
             driverId,
             purchaseId: purchase.id,
             actorId: actor.id,
-            eventType: 'DOCUMENT_UPLOADED',
+            eventType: isInstallmentReceipt ? 'INSTALLMENT_RECEIPT_UPLOADED' : 'DOCUMENT_UPLOADED',
             details: { documentId: document.id, category: input.category, title: document.customTitle, sizeBytes: file.size },
           },
         });
@@ -161,6 +180,9 @@ export class DocumentsService {
   async download(driverId: string, documentId: string, actor: AuthenticatedUser, response: Response, purchaseId?: string) {
     const doc = await this.prisma.driverDocument.findFirst({ where: { id: documentId, driverId, deletedAt: null, ...(purchaseId ? { purchaseId } : {}) } });
     if (!doc) throw new NotFoundException('فایل پیدا نشد.');
+    if (doc.category === DocumentCategory.INSTALLMENT_RECEIPT && !hasRole(actor, 'LEGAL_FINANCE') && !hasRole(actor, 'SUPER_ADMIN')) {
+      throw new ForbiddenException('برای دانلود رسید قسط دسترسی ندارید.');
+    }
     const isLiaraObject = doc.storageKey.startsWith('liara/');
     const isLegacySupabaseObject = doc.storageKey.includes('/') && !isLiaraObject;
     if (isLiaraObject || (isLegacySupabaseObject && this.storageUrl && this.storageBucket && this.storageSecret)) {
@@ -211,6 +233,9 @@ export class DocumentsService {
     });
     if (!document) throw new NotFoundException('Ù…Ø¯Ø±Ú© Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.');
 
+    if (document.category === DocumentCategory.INSTALLMENT_RECEIPT && !hasRole(actor, 'LEGAL_FINANCE') && !hasRole(actor, 'SUPER_ADMIN')) {
+      throw new ForbiddenException('برای حذف رسید قسط دسترسی ندارید.');
+    }
     await this.prisma.$transaction(async (tx) => {
       await tx.driverDocument.update({ where: { id: document.id }, data: { deletedAt: new Date() } });
       await tx.auditEvent.create({

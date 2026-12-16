@@ -3,6 +3,7 @@ import { api, asciiDigits, faDigits, faNumber, formatMoney, jsonBody } from './a
 import { can, stageList, type Driver, type Stage, type User } from './model';
 import LoadingIndicator from './LoadingIndicator';
 import TablePagination from './TablePagination';
+import { downloadDriversCsv } from './drivers-export';
 
 type Mode = 'flow' | 'drivers' | 'archive';
 const statusNames: Record<string, string> = {
@@ -42,6 +43,7 @@ export default function DriversPage({ mode, user, notify, onOpen, refreshToken, 
   const [error, setError] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [exporting, setExporting] = useState(false);
 
   async function load() {
     setLoading(true); setError('');
@@ -60,6 +62,21 @@ export default function DriversPage({ mode, user, notify, onOpen, refreshToken, 
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'دریافت پرونده‌ها انجام نشد.');
     } finally { setLoading(false); }
+  }
+
+  async function exportDrivers() {
+    setExporting(true);
+    try {
+      const query = new URLSearchParams({ view: 'all' });
+      if (search.trim()) query.set('search', search.trim());
+      const rows = await api<Driver[]>('/drivers?' + query.toString());
+      downloadDriversCsv(rows);
+      notify('فهرست رانندگان و خریدهایشان برای Excel آماده شد.');
+    } catch (reason) {
+      notify(reason instanceof Error ? reason.message : 'دریافت خروجی انجام نشد.');
+    } finally {
+      setExporting(false);
+    }
   }
 
   async function returnCompletedDriver() {
@@ -126,6 +143,7 @@ export default function DriversPage({ mode, user, notify, onOpen, refreshToken, 
       <div className="toolbar">
         <div className="search-box"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="جستجو با نام، موبایل یا کد ملی" aria-label="جستجوی راننده" /></div>
         <div className="toolbar-note"><span className="online-dot" />{faNumber(drivers.length)} پرونده{mode === 'archive' ? ' در آرشیو' : ' در فهرست'}</div>
+        {mode === 'drivers' && <button className="btn" type="button" disabled={loading || exporting} onClick={() => void exportDrivers()} title="فایل CSV سازگار با Excel؛ ستون‌ها را در Excel فیلتر کنید">{exporting ? 'در حال آماده‌سازی…' : 'خروجی Excel (CSV)'}</button>}
       </div>
       {error && <div className="alert error">{error}<button className="text-button" onClick={() => void load()}>تلاش دوباره</button></div>}
       <div className="table-wrap">

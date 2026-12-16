@@ -605,6 +605,14 @@ html[data-theme="dark"] .timeline-older summary{color:#7ae2d4}
 .installment-payment-context{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:-2px 0 18px;padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:#f8fafb;color:var(--muted);font-size:12px}
 .installment-payment-context strong{color:var(--ink);font-size:13px}
 .installment-payment-modal .field{margin-bottom:15px}
+.installment-receipt-control{position:relative;display:flex;align-items:center;gap:9px;min-height:44px;padding:8px 11px;border:1px dashed #b9dcd7;border-radius:9px;background:#f8fdfc;color:var(--teal-dark);font-size:11px;cursor:pointer}
+.installment-receipt-control:hover{border-color:var(--teal);background:#effaf8}
+.installment-receipt-control strong{min-width:0;overflow:hidden;color:var(--ink);font-size:11px;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
+.installment-receipt-control small{margin-inline-start:auto;white-space:nowrap;color:var(--teal-dark)}
+.installment-receipt-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.installment-receipts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 15px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--paper)}
+.installment-receipts span{width:100%;color:var(--muted);font-size:11px}
+.installment-receipts a{font-size:11px;color:var(--teal-dark);text-decoration:underline}
 .installment-contact-modal{width:min(520px,100%)}
 .installment-contact-modal textarea{width:100%;min-height:100px;resize:vertical;border:1px solid var(--line);border-radius:9px;padding:11px 12px;background:var(--paper);color:var(--ink);font:inherit;font-size:12px;line-height:1.8}
 .installment-contact-context{display:grid;gap:7px;margin:0 0 15px;padding:12px 14px;border:1px solid #f0d9a5;border-radius:9px;background:#fffaf0;color:#7b602b;font-size:11px}

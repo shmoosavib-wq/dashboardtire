@@ -11,7 +11,7 @@ const statusLabel: Record<string, string> = {
 };
 const actionNames: Record<string, string> = {
   DRIVER_CREATED: 'پرونده راننده ایجاد شد', STAGE_DRAFT_SAVED: 'پیش‌نویس مرحله ذخیره شد', STAGE_DRAFT_CORRECTED: 'اطلاعات مرحلهٔ قبلی اصلاح شد',
-  DOCUMENT_UPLOADED: 'مدرک بارگذاری شد', DRIVER_ARCHIVED: 'پرونده به آرشیو رفت', DRIVER_RESTORED: 'پرونده از آرشیو خارج شد',
+  DOCUMENT_UPLOADED: 'مدرک بارگذاری شد', INSTALLMENT_RECEIPT_UPLOADED: 'رسید پرداخت قسط بارگذاری شد', DRIVER_ARCHIVED: 'پرونده به آرشیو رفت', DRIVER_RESTORED: 'پرونده از آرشیو خارج شد',
   STORE_SETTLEMENT_RECORDED: 'تسویه فروشگاه ثبت شد', STORE_SETTLEMENT_UPDATED: 'اطلاعات تسویه به‌روزرسانی شد',
   WORKFLOW_SUBMIT_NEED: 'اعلام تمایل ثبت شد', WORKFLOW_VERIFY_APP: 'احراز هویت تأیید شد',
   WORKFLOW_SUBMIT_CREDIT: 'اطلاعات برای تأیید اعتبار ارسال شد', WORKFLOW_APPROVE_CREDIT: 'اعتبار تأیید شد',
@@ -21,10 +21,11 @@ const actionNames: Record<string, string> = {
   WORKFLOW_SUBMIT_CONTRACT_CHEQUE: 'قرارداد و چک برای بررسی ارسال شد', WORKFLOW_APPROVE_CONTRACT_CHEQUE: 'قرارداد و چک تأیید شد',
   WORKFLOW_COMPLETE_DELIVERY: 'تحویل و مستندات نهایی شد',
   WORKFLOW_STAGE_REOPENED: 'پرونده به مرحلهٔ قبل برگشت',
-  INSTALLMENT_PLAN_CREATED: 'برنامهٔ قسط‌ها ایجاد شد', INSTALLMENT_PAYMENT_RECORDED: 'پرداخت قسط ثبت شد', INSTALLMENT_PAYMENT_UPDATED: 'زمان پرداخت قسط اصلاح شد', INSTALLMENT_PAYMENT_AMOUNT_UPDATED: 'مبلغ پرداخت‌شده و ماندهٔ اقساط اصلاح شد',
+  INSTALLMENT_PLAN_CREATED: 'برنامهٔ قسط‌ها ایجاد شد', INSTALLMENT_PAYMENT_RECORDED: 'پرداخت قسط ثبت شد', INSTALLMENT_PAYMENT_UPDATED: 'زمان پرداخت قسط اصلاح شد', INSTALLMENT_PAYMENT_AMOUNT_UPDATED: 'مبلغ قسط و وصولی ثبت یا اصلاح شد',
   INSTALLMENT_CONTACT_ATTEMPT: 'نتیجهٔ تماس برای پیگیری قسط ثبت شد',
 };
 const categoryNames: Record<string, string> = {
+  INSTALLMENT_RECEIPT: 'رسید پرداخت قسط',
   IDENTITY: 'مدارک هویتی', CREDIT_RESULT: 'نتیجه اعتبارسنجی', PROFORMA: 'پیش‌فاکتور',
   CONTRACT: 'قرارداد', CHEQUE: 'چک', DELIVERY: 'مدارک تحویل', SATISFACTION_VIDEO: 'ویدئوی رضایت', CUSTOM: 'مدرک متفرقه',
 };

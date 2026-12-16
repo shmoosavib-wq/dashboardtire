@@ -32,6 +32,7 @@ enum DocumentCategory {
   CHEQUE
   DELIVERY
   SATISFACTION_VIDEO
+  INSTALLMENT_RECEIPT
   CUSTOM
 }
 
@@ -131,6 +132,7 @@ model DriverDocument {
   id           String           @id @default(uuid()) @db.Uuid
   driverId     String           @db.Uuid
   purchaseId   String?          @db.Uuid
+  installmentId String?         @db.Uuid
   category     DocumentCategory
   stage        WorkflowStage?
   customTitle  String?
@@ -143,9 +145,11 @@ model DriverDocument {
   deletedAt    DateTime?
   driver       Driver           @relation(fields: [driverId], references: [id], onDelete: Cascade)
   purchase     DriverPurchase?  @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  installment  DriverInstallment? @relation(fields: [installmentId], references: [id], onDelete: Cascade)
   uploadedBy   User             @relation(fields: [uploadedById], references: [id])
 
   @@index([driverId, category, deletedAt])
+  @@index([installmentId, deletedAt])
 }
 
 model DriverProduct {
@@ -245,6 +249,7 @@ model DriverInstallment {
   purchase    DriverPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
   paidBy      User?     @relation("InstallmentPaidBy", fields: [paidById], references: [id], onDelete: SetNull)
   smsReminders SmsReminderDelivery[]
+  documents    DriverDocument[]
 
   @@unique([purchaseId, number])
   @@index([driverId, dueAt])

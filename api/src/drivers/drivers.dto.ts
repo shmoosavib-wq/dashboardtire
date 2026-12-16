@@ -49,4 +49,5 @@ export class UploadDocumentDto {
   @IsOptional() @IsString() @Length(1, 120) customTitle?: string;
   @IsOptional() @IsEnum(WorkflowStage) stage?: WorkflowStage;
   @IsOptional() @IsString() @Length(1, 64) purchaseId?: string;
+  @IsOptional() @IsUUID() installmentId?: string;
 }
