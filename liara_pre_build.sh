@@ -3,6 +3,7 @@ set -eu
 
 cd "$(dirname "$0")"
 
-# Liara installs the workspace dependencies before this hook runs. Installing
-# again here can block the builder until its deployment timeout.
-exit 0
+# Liara's default install omits workspace build tools. Rebuild the dependency
+# tree from the builder cache so Prisma, Nest and Vite are available without
+# waiting on an external registry during deployment.
+npm ci --include=dev --offline --ignore-scripts --no-audit --no-fund
