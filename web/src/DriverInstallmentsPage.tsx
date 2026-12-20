@@ -52,6 +52,12 @@ function isDueSoon(installment: Installment, today: string) {
   return daysUntilDue >= 0 && daysUntilDue <= 3;
 }
 
+function isDueWithinDays(installment: Installment, today: string, days: number) {
+  if (installment.paidAt) return false;
+  const daysUntilDue = (Date.parse(`${isoDate(installment.dueAt)}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000;
+  return daysUntilDue >= 0 && daysUntilDue <= days;
+}
+
 function nextUnpaidInstallment(driver: InstallmentDriver) {
   return driver.installments.reduce<Installment | null>((next, installment) => {
     if (installment.paidAt) return next;
@@ -184,8 +190,11 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
     const all = drivers.length;
     const unpaid = drivers.filter((driver) => driver.installments.some((item) => !item.paidAt)).length;
     const paid = drivers.filter((driver) => driver.installments.length > 0 && driver.installments.every((item) => item.paidAt)).length;
-    return { all, unpaid, paid };
-  }, [drivers]);
+    const upcomingAmount = drivers.reduce((total, driver) => total + driver.installments
+      .filter((item) => isDueWithinDays(item, today, 15))
+      .reduce((sum, item) => sum + BigInt(item.amount), 0n), 0n);
+    return { all, unpaid, paid, upcomingAmount };
+  }, [drivers, today]);
 
   const filteredDrivers = useMemo(() => {
     const term = normalizeSearchText(search);
@@ -252,7 +261,7 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
     <div className="installment-summary" aria-label="خلاصه اقساط">
       <div><span>پرونده‌های واجد شرایط اقساط</span><strong>{faNumber(counts.all)}</strong></div>
       <div><span>دارای قسط پرداخت‌نشده</span><strong>{faNumber(counts.unpaid)}</strong></div>
-      <div><span>همهٔ اقساط پرداخت‌شده</span><strong>{faNumber(counts.paid)}</strong></div>
+      <div><span>مبلغ اقساط ۱۵ روز آینده</span><strong>{formatMoney(counts.upcomingAmount.toString())} تومان</strong></div>
     </div>
 
     <div className="installment-toolbar">

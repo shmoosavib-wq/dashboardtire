@@ -5,7 +5,8 @@ import { PrismaService } from '../prisma.service';
 import { dateOnly, nonEmptyText, positiveMoney } from '../drivers/workflow';
 import { SUPPLIER_STORE_NAMES, type AddPurchaseProductDto, type CreateSupplierSettlementDto, type UpdatePurchaseProductDto, type UpdateSupplierDebtDto } from './supplier-settlements.dto';
 
-const settlementDriverStages = ['COMPLETED', 'DELIVERY_FINAL_DOCS'] as const;
+const settlementDriverStages = ['CONTRACT_CHEQUE', 'DELIVERY_FINAL_DOCS', 'COMPLETED'] as const;
+const productMaintenanceStages = ['COMPLETED', 'DELIVERY_FINAL_DOCS'] as const;
 
 @Injectable()
 export class SupplierSettlementsService {
@@ -13,9 +14,9 @@ export class SupplierSettlementsService {
 
   async eligibleDrivers() {
     return this.prisma.driver.findMany({
-      where: { archivedAt: null, purchases: { some: { currentStage: { in: [...settlementDriverStages] } } } },
+      where: { archivedAt: null, purchases: { some: { currentStage: { in: [...productMaintenanceStages] } } } },
       orderBy: { updatedAt: 'desc' },
-      select: { id: true, fullName: true, mobile: true, archivedAt: true, purchases: { where: { currentStage: { in: [...settlementDriverStages] } }, orderBy: { sequence: 'desc' }, select: { id: true, sequence: true, currentStage: true } } },
+      select: { id: true, fullName: true, mobile: true, archivedAt: true, purchases: { where: { currentStage: { in: [...productMaintenanceStages] } }, orderBy: { sequence: 'desc' }, select: { id: true, sequence: true, currentStage: true } } },
     }).then((drivers) => drivers.flatMap((driver) => driver.purchases.map((purchase) => ({
       id: driver.id,
       fullName: driver.fullName,
@@ -32,7 +33,7 @@ export class SupplierSettlementsService {
     const title = nonEmptyText(input.title, 'عنوان کالا');
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Driver" WHERE "id" = ${input.driverId}::uuid FOR UPDATE`;
-      const purchase = input.purchaseId ? await tx.driverPurchase.findFirst({ where: { id: input.purchaseId, driverId: input.driverId, currentStage: { in: [...settlementDriverStages] }, driver: { archivedAt: null } }, include: { driver: { select: { id: true, fullName: true, archivedAt: true } } } }) : await tx.driverPurchase.findFirst({ where: { driverId: input.driverId, currentStage: { in: [...settlementDriverStages] }, driver: { archivedAt: null } }, orderBy: { sequence: 'desc' }, include: { driver: { select: { id: true, fullName: true, archivedAt: true } } } });
+      const purchase = input.purchaseId ? await tx.driverPurchase.findFirst({ where: { id: input.purchaseId, driverId: input.driverId, currentStage: { in: [...productMaintenanceStages] }, driver: { archivedAt: null } }, include: { driver: { select: { id: true, fullName: true, archivedAt: true } } } }) : await tx.driverPurchase.findFirst({ where: { driverId: input.driverId, currentStage: { in: [...productMaintenanceStages] }, driver: { archivedAt: null } }, orderBy: { sequence: 'desc' }, include: { driver: { select: { id: true, fullName: true, archivedAt: true } } } });
       if (!purchase) throw new NotFoundException('خرید تحویل‌شده یا تکمیل‌شده‌ای برای این راننده پیدا نشد.');
       const driver = purchase.driver;
       const product = await tx.driverProduct.create({
@@ -64,7 +65,7 @@ export class SupplierSettlementsService {
         where: { id: productId },
         include: { driver: { select: { id: true, fullName: true, mobile: true, archivedAt: true } }, purchase: { select: { currentStage: true } } },
       });
-      if (!product || product.driver.archivedAt || !settlementDriverStages.some((stage) => stage === product.purchase.currentStage)) {
+      if (!product || product.driver.archivedAt || !productMaintenanceStages.some((stage) => stage === product.purchase.currentStage)) {
         throw new NotFoundException('قلم کالای قابل ویرایش در پروندهٔ تحویل یا تکمیل‌شده پیدا نشد.');
       }
       const saleTotal = saleUnitPrice * BigInt(input.quantity);
@@ -183,7 +184,7 @@ export class SupplierSettlementsService {
         where: { id: productId },
         include: { driver: { select: { id: true, archivedAt: true } }, purchase: { select: { currentStage: true } }, supplierPayable: { select: { payableTotal: true, storeName: true } }, supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, storeName: true, productTitleSnapshot: true, quantitySnapshot: true, saleTotalSnapshot: true, payableTotalSnapshot: true } } },
       });
-      if (!product || product.driver.archivedAt || !settlementDriverStages.some((stage) => stage === product.purchase.currentStage)) throw new NotFoundException('کالای تحویل‌شده پیدا نشد.');
+      if (!product || product.driver.archivedAt || !settlementDriverStages.some((stage) => stage === product.purchase.currentStage)) throw new NotFoundException('کالا در مرحلهٔ قرارداد یا مراحل بعد پیدا نشد.');
       const snapshot = product.supplierSettlements.at(-1);
       const payable = product.supplierPayable?.payableTotal ?? snapshot?.payableTotalSnapshot
         ?? (product.supplyUnitCost === null ? null : BigInt(product.supplyUnitCost) * BigInt(product.quantity));
@@ -255,7 +256,7 @@ export class SupplierSettlementsService {
         where: { id: productId },
         include: { driver: { select: { id: true, archivedAt: true } }, purchase: { select: { currentStage: true } }, supplierPayable: { select: { payableTotal: true, storeName: true } }, supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, payableTotalSnapshot: true, storeName: true } } },
       });
-      if (!product || product.driver.archivedAt || !settlementDriverStages.some((stage) => stage === product.purchase.currentStage)) throw new NotFoundException('کالای تحویل‌شده پیدا نشد.');
+      if (!product || product.driver.archivedAt || !settlementDriverStages.some((stage) => stage === product.purchase.currentStage)) throw new NotFoundException('کالا در مرحلهٔ قرارداد یا مراحل بعد پیدا نشد.');
       const paid = product.supplierSettlements.reduce((sum, entry) => sum + entry.amount, 0n);
       if (payable < paid) throw new BadRequestException('مبلغ کل بدهی نمی‌تواند از مجموع پرداخت‌های ثبت‌شده کمتر باشد.');
       const previousPayable = product.supplierPayable?.payableTotal ?? product.supplierSettlements.at(-1)?.payableTotalSnapshot

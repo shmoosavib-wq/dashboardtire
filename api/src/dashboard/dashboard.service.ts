@@ -372,7 +372,7 @@ export class DashboardService {
             { supplierSettlements: { some: {} } },
             { supplyUnitCost: { not: null } },
           ],
-          purchase: { currentStage: { in: ['COMPLETED', 'DELIVERY_FINAL_DOCS'] } },
+          purchase: { currentStage: { in: ['CONTRACT_CHEQUE', 'DELIVERY_FINAL_DOCS', 'COMPLETED'] } },
           driver: { archivedAt: null },
         },
         select: {
