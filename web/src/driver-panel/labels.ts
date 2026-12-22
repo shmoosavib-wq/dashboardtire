@@ -10,6 +10,7 @@ const statusLabel: Record<string, string> = {
   COMPLETED: 'پرونده فروش تکمیل شد',
 };
 const actionNames: Record<string, string> = {
+  PURCHASE_DELETED: 'خرید از گردش فروش حذف شد',
   DRIVER_CREATED: 'پرونده راننده ایجاد شد', STAGE_DRAFT_SAVED: 'پیش‌نویس مرحله ذخیره شد', STAGE_DRAFT_CORRECTED: 'اطلاعات مرحلهٔ قبلی اصلاح شد',
   DOCUMENT_UPLOADED: 'مدرک بارگذاری شد', INSTALLMENT_RECEIPT_UPLOADED: 'رسید پرداخت قسط بارگذاری شد', DRIVER_ARCHIVED: 'پرونده به آرشیو رفت', DRIVER_RESTORED: 'پرونده از آرشیو خارج شد',
   STORE_SETTLEMENT_RECORDED: 'تسویه فروشگاه ثبت شد', STORE_SETTLEMENT_UPDATED: 'اطلاعات تسویه به‌روزرسانی شد',

@@ -13,6 +13,10 @@ function HistoryTab({ events }: { events: AuditEvent[] }) {
 }
 
 function formatDetails(details: Record<string, unknown>, eventType: string) {
+  if (eventType === 'PURCHASE_DELETED') {
+    const sequence = typeof details.purchaseSequence === 'number' ? `خرید ${faNumber(details.purchaseSequence)}` : '';
+    return [sequence, typeof details.reason === 'string' ? details.reason : ''].filter(Boolean).join(' · ');
+  }
   if (details.note && typeof details.note === 'string') {
     if (eventType === 'INSTALLMENT_CONTACT_ATTEMPT' && typeof details.installmentNumber === 'number') {
       return `قسط ${faNumber(details.installmentNumber)} · ${details.note}`;

@@ -2,7 +2,7 @@
 import { DocumentCategory, Prisma, UserRole, WorkflowStage } from '@prisma/client';
 import type { AuthenticatedUser } from '../common/auth';
 import { PrismaService } from '../prisma.service';
-import type { ArchiveDriverDto, CreateDriverDto, CreatePurchaseDto, RecordInstallmentPaymentDto, SaveDraftDto, StoreSettlementDto, WorkflowActionDto } from './drivers.dto';
+import type { ArchiveDriverDto, CreateDriverDto, CreatePurchaseDto, DeletePurchaseDto, RecordInstallmentPaymentDto, SaveDraftDto, StoreSettlementDto, WorkflowActionDto } from './drivers.dto';
 import { dateOnly, nonEmptyText, nonNegativeInteger, positiveMoney, requireRole, stages } from './workflow';
 
 type JsonObject = Record<string, unknown>;
@@ -122,6 +122,7 @@ export class DriversService {
     const purchases = await this.prisma.driverPurchase.findMany({
       where: {
         driver: { archivedAt: null },
+        deletedAt: null,
         OR: [
           { installments: { some: {} } },
           { auditEvents: { some: { eventType: 'WORKFLOW_CONFIRM_INITIAL_PAYMENT' } } },
@@ -265,6 +266,7 @@ export class DriversService {
       const purchases = await this.prisma.driverPurchase.findMany({
         where: {
           currentStage: query.stage,
+          deletedAt: null,
           driver: { archivedAt: null, ...(matchingDriverIds ? { id: { in: matchingDriverIds } } : {}) },
         },
         orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
@@ -309,13 +311,13 @@ export class DriversService {
     const drivers = await this.prisma.driver.findMany({
       where: {
         archivedAt: query.archived === 'true' ? { not: null } : null,
-        ...(query.stage ? { purchases: { some: { currentStage: query.stage } } } : {}),
+        ...(query.stage ? { purchases: { some: { currentStage: query.stage, deletedAt: null } } } : {}),
         ...(matchingDriverIds ? { id: { in: matchingDriverIds } } : {}),
       },
       orderBy: { updatedAt: 'desc' },
       include: {
         createdBy: { select: { id: true, name: true } },
-        purchases: { where: query.stage ? { currentStage: query.stage } : undefined, orderBy: { sequence: 'asc' }, include: { products: { select: { title: true, quantity: true, saleUnitPrice: true } }, drafts: { where: { stage: { in: ['PROFORMA_PAYMENT_RESERVATION', 'CONTRACT_CHEQUE'] } }, select: { stage: true, payload: true } } } },
+        purchases: { where: { deletedAt: null, ...(query.stage ? { currentStage: query.stage } : {}) }, orderBy: { sequence: 'asc' }, include: { products: { select: { title: true, quantity: true, saleUnitPrice: true } }, drafts: { where: { stage: { in: ['PROFORMA_PAYMENT_RESERVATION', 'CONTRACT_CHEQUE'] } }, select: { stage: true, payload: true } } } },
         _count: { select: { documents: { where: { deletedAt: null } }, auditEvents: true } },
       },
     });
@@ -346,7 +348,7 @@ export class DriversService {
   }
 
   async stageCounts() {
-    const rows = await this.prisma.driverPurchase.groupBy({ by: ['currentStage'], where: { driver: { archivedAt: null } }, _count: { _all: true } });
+    const rows = await this.prisma.driverPurchase.groupBy({ by: ['currentStage'], where: { deletedAt: null, driver: { archivedAt: null } }, _count: { _all: true } });
     return Object.fromEntries(stages.map((stage) => [stage, rows.find((row) => row.currentStage === stage)?._count._all || 0]));
   }
 
@@ -426,12 +428,44 @@ export class DriversService {
     }, { isolationLevel: 'Serializable' });
   }
 
+  async deletePurchase(driverId: string, purchaseId: string, input: DeletePurchaseDto, actor: AuthenticatedUser) {
+    requireRole(actor, UserRole.SALES_OPERATIONS);
+    const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+    if (reason.length < 2) throw new BadRequestException('علت حذف را وارد کنید.');
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "DriverPurchase" WHERE "id" = ${purchaseId}::uuid AND "driverId" = ${driverId}::uuid FOR UPDATE`);
+      const purchase = await tx.driverPurchase.findFirst({
+        where: { id: purchaseId, driverId, deletedAt: null, driver: { archivedAt: null } },
+        select: { id: true, sequence: true, currentStage: true },
+      });
+      if (!purchase) throw new NotFoundException('خرید فعال زیر این پرونده پیدا نشد.');
+      if (stages.indexOf(purchase.currentStage) > stages.indexOf(WorkflowStage.PROFORMA_PAYMENT_RESERVATION)) {
+        throw new ConflictException('حذف خرید فقط تا مرحلهٔ پیش‌فاکتور مجاز است.');
+      }
+      const removed = await tx.driverPurchase.updateMany({
+        where: { id: purchaseId, driverId, deletedAt: null, currentStage: { in: stages.slice(0, stages.indexOf(WorkflowStage.PROFORMA_PAYMENT_RESERVATION) + 1) } },
+        data: { deletedAt: new Date() },
+      });
+      if (!removed.count) throw new ConflictException('مرحلهٔ خرید هم‌زمان تغییر کرده؛ اطلاعات را تازه‌سازی کنید.');
+      await tx.auditEvent.create({
+        data: {
+          driverId,
+          actorId: actor.id,
+          eventType: 'PURCHASE_DELETED',
+          details: { purchaseSequence: purchase.sequence, lastStage: purchase.currentStage, reason },
+        },
+      });
+      return { success: true };
+    });
+  }
+
   async listPurchases(driverId: string) {
     const driver = await this.prisma.driver.findUnique({
       where: { id: driverId },
       select: {
         id: true,
         purchases: {
+          where: { deletedAt: null },
           orderBy: { sequence: 'asc' },
           include: {
             products: { select: { id: true, title: true, quantity: true, saleUnitPrice: true } },
@@ -471,7 +505,7 @@ export class DriversService {
         drafts: { orderBy: { stage: 'asc' }, include: { updatedBy: { select: { id: true, name: true } } } },
         documents: { where: { deletedAt: null }, orderBy: { uploadedAt: 'desc' }, include: { uploadedBy: { select: { id: true, name: true } } } },
           auditEvents: { orderBy: { createdAt: 'desc' }, take: 250, include: { actor: { select: { id: true, name: true } } } },
-        purchases: { orderBy: { sequence: 'asc' }, include: { drafts: { orderBy: { stage: 'asc' }, include: { updatedBy: { select: { id: true, name: true } } } }, documents: { where: { deletedAt: null }, orderBy: { uploadedAt: 'desc' }, include: { uploadedBy: { select: { id: true, name: true } } } }, products: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }, installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } } } }, auditEvents: { orderBy: { createdAt: 'desc' }, take: 250, include: { actor: { select: { id: true, name: true } } } } } },
+        purchases: { where: { deletedAt: null }, orderBy: { sequence: 'asc' }, include: { drafts: { orderBy: { stage: 'asc' }, include: { updatedBy: { select: { id: true, name: true } } } }, documents: { where: { deletedAt: null }, orderBy: { uploadedAt: 'desc' }, include: { uploadedBy: { select: { id: true, name: true } } } }, products: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }, installments: { orderBy: { number: 'asc' }, include: { paidBy: { select: { id: true, name: true } } } }, auditEvents: { orderBy: { createdAt: 'desc' }, take: 250, include: { actor: { select: { id: true, name: true } } } } } },
         storeSettlement: true,
       },
     });
@@ -481,7 +515,7 @@ export class DriversService {
     const defaultPurchase = driver.purchases[0];
     if (purchaseId) {
       const purchase = purchaseId === defaultPurchase?.id ? defaultPurchase : await this.prisma.driverPurchase.findFirst({
-        where: { id: purchaseId, driverId: id },
+        where: { id: purchaseId, driverId: id, deletedAt: null },
         include: {
           drafts: { orderBy: { stage: 'asc' }, include: { updatedBy: { select: { id: true, name: true } } } },
           documents: { where: { deletedAt: null }, orderBy: { uploadedAt: 'desc' }, include: { uploadedBy: { select: { id: true, name: true } } } },
@@ -877,7 +911,7 @@ export class DriversService {
     return this.prisma.$transaction(async (tx) => {
       let financialSnapshot: JsonObject = {};
       const changed = await tx.driverPurchase.updateMany({
-        where: { id: purchase.id, currentStage: stage, stageStatus: oldStatus, driver: { archivedAt: null } },
+        where: { id: purchase.id, deletedAt: null, currentStage: stage, stageStatus: oldStatus, driver: { archivedAt: null } },
         data: { currentStage: nextStage, stageStatus: nextStatus },
       });
       if (!changed.count) throw new ConflictException('پرونده هم‌زمان تغییر کرده؛ اطلاعات تازه را دوباره بارگذاری کنید.');
@@ -964,7 +998,7 @@ export class DriversService {
     const previousStage = stages[currentIndex - 1];
     return this.prisma.$transaction(async (tx) => {
       const changed = await tx.driverPurchase.updateMany({
-        where: { id: purchase.id, currentStage: purchase.currentStage, stageStatus: purchase.stageStatus, driver: { archivedAt: null } },
+        where: { id: purchase.id, deletedAt: null, currentStage: purchase.currentStage, stageStatus: purchase.stageStatus, driver: { archivedAt: null } },
         data: { currentStage: previousStage, stageStatus: 'IN_PROGRESS' },
       });
       if (!changed.count) throw new ConflictException('وضعیت پرونده هم‌زمان تغییر کرده است؛ اطلاعات را تازه‌سازی و دوباره تلاش کنید.');
@@ -1073,11 +1107,11 @@ export class DriversService {
     if (input.paidAt > todayInTehran) throw new BadRequestException('\u062a\u0627\u0631\u06cc\u062e \u067e\u0631\u062f\u0627\u062e\u062a \u0646\u0645\u06cc\u200c\u062a\u0648\u0627\u0646\u062f \u062f\u0631 \u0622\u06cc\u0646\u062f\u0647 \u0628\u0627\u0634\u062f.');
     return this.prisma.$transaction(async (tx) => {
       if (!purchaseId) {
-        const purchase = await tx.driverPurchase.findFirst({ where: { driverId: id, sequence: 1, driver: { archivedAt: null } } });
+        const purchase = await tx.driverPurchase.findFirst({ where: { driverId: id, sequence: 1, deletedAt: null, driver: { archivedAt: null } } });
         if (!purchase) throw new NotFoundException('خرید فعال زیر این پرونده پیدا نشد.');
         purchaseId = purchase.id;
       }
-      const existing = await tx.driverInstallment.findFirst({ where: { id: installmentId, driverId: id, ...(purchaseId ? { purchaseId } : {}) } });
+      const existing = await tx.driverInstallment.findFirst({ where: { id: installmentId, driverId: id, purchase: { deletedAt: null }, ...(purchaseId ? { purchaseId } : {}) } });
       if (!existing) throw new NotFoundException('\u0642\u0633\u0637 \u0645\u0648\u0631\u062f\u0646\u0638\u0631 \u067e\u06cc\u062f\u0627 \u0646\u0634\u062f.');
       const amountChanged = input.amount !== undefined && BigInt(input.amount) !== existing.amount;
       const changed = await tx.driverInstallment.updateMany({
@@ -1109,7 +1143,7 @@ export class DriversService {
       timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit',
     }).format(new Date());
     const installment = await this.prisma.driverInstallment.findFirst({
-      where: { id: input.installmentId, driverId: id, ...(purchaseId ? { purchaseId } : {}) },
+      where: { id: input.installmentId, driverId: id, purchase: { deletedAt: null }, ...(purchaseId ? { purchaseId } : {}) },
       select: { id: true, purchaseId: true, number: true, dueAt: true, paidAt: true },
     });
     if (!installment) throw new NotFoundException('قسط موردنظر پیدا نشد.');
@@ -1145,12 +1179,12 @@ export class DriversService {
 
   private async getActivePurchase(driverId: string, purchaseId?: string) {
     if (!purchaseId) {
-      const purchase = await this.prisma.driverPurchase.findFirst({ where: { driverId, sequence: 1, driver: { archivedAt: null } } });
+      const purchase = await this.prisma.driverPurchase.findFirst({ where: { driverId, sequence: 1, deletedAt: null, driver: { archivedAt: null } } });
       if (!purchase) throw new NotFoundException('خرید فعال زیر این پرونده پیدا نشد.');
       return purchase;
     }
     const purchase = await this.prisma.driverPurchase.findFirst({
-      where: { id: purchaseId, driverId, driver: { archivedAt: null } },
+      where: { id: purchaseId, driverId, deletedAt: null, driver: { archivedAt: null } },
     });
     if (!purchase) throw new NotFoundException('خرید فعال زیر این پرونده پیدا نشد.');
     return purchase;

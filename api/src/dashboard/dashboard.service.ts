@@ -131,7 +131,7 @@ export class DashboardService {
     const to = tehranDayStart(endExclusive);
     const [activeCases, stageRows] = await Promise.all([
       this.prisma.driver.count({ where: { archivedAt: null } }),
-      this.prisma.driverPurchase.groupBy({ by: ['currentStage'], where: { driver: { archivedAt: null } }, _count: { _all: true } }),
+      this.prisma.driverPurchase.groupBy({ by: ['currentStage'], where: { deletedAt: null, driver: { archivedAt: null } }, _count: { _all: true } }),
     ]);
     const stageCounts = Object.fromEntries(Object.values(WorkflowStage).map((stage) => [
       stage,
@@ -170,7 +170,7 @@ export class DashboardService {
           purchaseId: true,
           createdAt: true,
           details: true,
-          purchase: { select: { drafts: { where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION }, select: { payload: true } }, products: { select: { quantity: true, saleUnitPrice: true } } } },
+          purchase: { select: { deletedAt: true, drafts: { where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION }, select: { payload: true } }, products: { select: { quantity: true, saleUnitPrice: true } } } },
         },
       }) : [];
       const firstConfirmationByPurchase = new Set<string>();
@@ -222,14 +222,16 @@ export class DashboardService {
           const key = granularity === 'daily' ? paymentKey : monthKey(paymentKey);
           const bucket = buckets.get(key);
           if (bucket) {
-            const sale = asAmount(correction?.saleAmount) ?? asAmount(details.saleAmount) ?? readSaleAmount(payload, event.purchase?.products || []);
-            const pairsSold = typeof correction?.soldPairs === 'number' && Number.isSafeInteger(correction.soldPairs) && correction.soldPairs >= 0
-              ? correction.soldPairs : readConfirmedSaleQuantity(details, payload, event.purchase?.products || []);
-            bucket.salesCount += pairsSold;
-            bucket.salesAmount += sale;
+            if (!event.purchase?.deletedAt) {
+              const sale = asAmount(correction?.saleAmount) ?? asAmount(details.saleAmount) ?? readSaleAmount(payload, event.purchase?.products || []);
+              const pairsSold = typeof correction?.soldPairs === 'number' && Number.isSafeInteger(correction.soldPairs) && correction.soldPairs >= 0
+                ? correction.soldPairs : readConfirmedSaleQuantity(details, payload, event.purchase?.products || []);
+              bucket.salesCount += pairsSold;
+              bucket.salesAmount += sale;
+              salesCount += pairsSold;
+              salesAmount += sale;
+            }
             bucket.receivedAmount += payment;
-            salesCount += pairsSold;
-            salesAmount += sale;
             initialReceived += payment;
           }
         }
@@ -246,7 +248,7 @@ export class DashboardService {
         where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION, payload: { path: ['paymentReceivedConfirmed'], equals: true } },
         select: {
           driverId: true, purchaseId: true, payload: true,
-          purchase: { select: { createdAt: true, products: { select: { quantity: true, saleUnitPrice: true } } } },
+          purchase: { select: { createdAt: true, deletedAt: true, products: { select: { quantity: true, saleUnitPrice: true } } } },
         },
       });
       for (const draftRow of confirmedDrafts) {
@@ -261,13 +263,15 @@ export class DashboardService {
           const key = granularity === 'daily' ? paymentKey : monthKey(paymentKey);
           const bucket = buckets.get(key);
           if (bucket) {
-            const sale = readSaleAmount(payload, draftRow.purchase.products);
-            const pairsSold = readConfirmedSaleQuantity({}, payload, draftRow.purchase.products);
-            bucket.salesCount += pairsSold;
-            bucket.salesAmount += sale;
+            if (!draftRow.purchase.deletedAt) {
+              const sale = readSaleAmount(payload, draftRow.purchase.products);
+              const pairsSold = readConfirmedSaleQuantity({}, payload, draftRow.purchase.products);
+              bucket.salesCount += pairsSold;
+              bucket.salesAmount += sale;
+              salesCount += pairsSold;
+              salesAmount += sale;
+            }
             bucket.receivedAmount += payment;
-            salesCount += pairsSold;
-            salesAmount += sale;
             initialReceived += payment;
           }
         }
@@ -288,21 +292,21 @@ export class DashboardService {
           select: { amount: true, paidAt: true },
         }),
         this.prisma.driverInstallment.aggregate({
-          where: { paidAt: null, dueAt: { lt: todayStart } },
+          where: { paidAt: null, dueAt: { lt: todayStart }, purchase: { deletedAt: null } },
           _sum: { amount: true }, _count: { _all: true },
         }),
         this.prisma.driverInstallment.findMany({
-          where: { paidAt: null, dueAt: { lt: todayStart } },
+          where: { paidAt: null, dueAt: { lt: todayStart }, purchase: { deletedAt: null } },
           orderBy: { dueAt: 'asc' }, take: 3,
           select: { id: true, number: true, amount: true, dueAt: true, driver: { select: { id: true, fullName: true } } },
         }),
         this.prisma.driverInstallment.findMany({
-          where: { paidAt: null, dueAt: { gte: todayStart, lt: horizon } },
+          where: { paidAt: null, dueAt: { gte: todayStart, lt: horizon }, purchase: { deletedAt: null } },
           orderBy: { dueAt: 'asc' }, take: 3,
           select: { id: true, number: true, amount: true, dueAt: true, driver: { select: { id: true, fullName: true } } },
         }),
         this.prisma.driverInstallment.aggregate({
-          where: { paidAt: null, dueAt: { gte: todayStart, lt: horizon } },
+          where: { paidAt: null, dueAt: { gte: todayStart, lt: horizon }, purchase: { deletedAt: null } },
           _sum: { amount: true }, _count: { _all: true },
         }),
       ]);
@@ -329,7 +333,7 @@ export class DashboardService {
       }
 
       const scheduled = await this.prisma.driverInstallment.findMany({
-        where: { dueAt: { gte: reportFrom, lt: to }, paidAt: null },
+        where: { dueAt: { gte: reportFrom, lt: to }, paidAt: null, purchase: { deletedAt: null } },
         select: { amount: true, dueAt: true },
       });
       for (const installment of scheduled) {
@@ -372,7 +376,7 @@ export class DashboardService {
             { supplierSettlements: { some: {} } },
             { supplyUnitCost: { not: null } },
           ],
-          purchase: { currentStage: { in: ['CONTRACT_CHEQUE', 'DELIVERY_FINAL_DOCS', 'COMPLETED'] } },
+          purchase: { deletedAt: null, currentStage: { in: ['CONTRACT_CHEQUE', 'DELIVERY_FINAL_DOCS', 'COMPLETED'] } },
           driver: { archivedAt: null },
         },
         select: {
@@ -443,7 +447,7 @@ export class DashboardService {
       where: { id: { in: firstPaymentConfirmationIds.map(({ id }) => id) } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: {
         driverId: true, purchaseId: true, createdAt: true, details: true,
-        purchase: { select: { drafts: { where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION }, select: { payload: true } }, products: { select: { quantity: true } } } },
+        purchase: { select: { deletedAt: true, drafts: { where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION }, select: { payload: true } }, products: { select: { quantity: true } } } },
       },
     }) : [];
     const countedPurchases = new Set<string>();
@@ -456,11 +460,11 @@ export class DashboardService {
       if (date < firstDay || date >= endExclusive) continue;
       const bucket = buckets.get(granularity === 'daily' ? date : monthKey(date));
       const payload = asObject(event.purchase?.drafts[0]?.payload);
-      if (bucket) bucket.salesCount += readConfirmedSaleQuantity(details, payload, event.purchase?.products || []);
+      if (bucket && !event.purchase?.deletedAt) bucket.salesCount += readConfirmedSaleQuantity(details, payload, event.purchase?.products || []);
     }
     const confirmedDrafts = await this.prisma.stageDraft.findMany({
       where: { stage: WorkflowStage.PROFORMA_PAYMENT_RESERVATION, payload: { path: ['paymentReceivedConfirmed'], equals: true } },
-      select: { driverId: true, purchaseId: true, payload: true, purchase: { select: { createdAt: true, products: { select: { quantity: true } } } } },
+      select: { driverId: true, purchaseId: true, payload: true, purchase: { select: { createdAt: true, deletedAt: true, products: { select: { quantity: true } } } } },
     });
     for (const draftRow of confirmedDrafts) {
       if (countedPurchases.has(draftRow.purchaseId)) continue;
@@ -471,7 +475,7 @@ export class DashboardService {
         ? payload.paymentDate : dateKey(draftRow.purchase.createdAt);
       if (date < firstDay || date >= endExclusive) continue;
       const bucket = buckets.get(granularity === 'daily' ? date : monthKey(date));
-      if (bucket) bucket.salesCount += readConfirmedSaleQuantity({}, payload, draftRow.purchase.products);
+      if (bucket && !draftRow.purchase.deletedAt) bucket.salesCount += readConfirmedSaleQuantity({}, payload, draftRow.purchase.products);
     }
     const rows = keys.map((key) => ({ ...buckets.get(key)!, labelKey: key }));
     return {

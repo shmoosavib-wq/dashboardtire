@@ -91,7 +91,7 @@ export class DocumentsService {
     } else if (input.installmentId) {
       throw new BadRequestException('شناسهٔ قسط فقط برای رسید پرداخت معتبر است.');
     }
-    const driver = await this.prisma.driver.findUnique({ where: { id: driverId }, select: { id: true, archivedAt: true, currentStage: true, purchases: { where: purchaseId ? { id: purchaseId } : { sequence: 1 }, select: { id: true, currentStage: true } } } });
+    const driver = await this.prisma.driver.findUnique({ where: { id: driverId }, select: { id: true, archivedAt: true, currentStage: true, purchases: { where: { deletedAt: null, ...(purchaseId ? { id: purchaseId } : { sequence: 1 }) }, select: { id: true, currentStage: true } } } });
     if (!driver) throw new NotFoundException('پرونده پیدا نشد.');
     if (driver.archivedAt) throw new BadRequestException('پرونده آرشیو شده است.');
     const purchase = driver.purchases[0];
@@ -99,7 +99,7 @@ export class DocumentsService {
     const stage = isInstallmentReceipt ? null : input.stage || purchase.currentStage;
     if (isInstallmentReceipt) {
       const installment = await this.prisma.driverInstallment.findFirst({
-        where: { id: input.installmentId, driverId, purchaseId: purchase.id },
+        where: { id: input.installmentId, driverId, purchaseId: purchase.id, purchase: { deletedAt: null } },
         select: { id: true },
       });
       if (!installment) throw new NotFoundException('قسط این خرید پیدا نشد.');
@@ -178,7 +178,7 @@ export class DocumentsService {
   }
 
   async download(driverId: string, documentId: string, actor: AuthenticatedUser, response: Response, purchaseId?: string) {
-    const doc = await this.prisma.driverDocument.findFirst({ where: { id: documentId, driverId, deletedAt: null, ...(purchaseId ? { purchaseId } : {}) } });
+    const doc = await this.prisma.driverDocument.findFirst({ where: { id: documentId, driverId, deletedAt: null, ...(purchaseId ? { purchaseId, purchase: { deletedAt: null } } : {}) } });
     if (!doc) throw new NotFoundException('فایل پیدا نشد.');
     if (doc.category === DocumentCategory.INSTALLMENT_RECEIPT && !hasRole(actor, 'LEGAL_FINANCE') && !hasRole(actor, 'SUPER_ADMIN')) {
       throw new ForbiddenException('برای دانلود رسید قسط دسترسی ندارید.');
@@ -228,7 +228,7 @@ export class DocumentsService {
 
   async remove(driverId: string, documentId: string, actor: AuthenticatedUser, purchaseId?: string) {
     const document = await this.prisma.driverDocument.findFirst({
-      where: { id: documentId, driverId, deletedAt: null, ...(purchaseId ? { purchaseId } : {}) },
+      where: { id: documentId, driverId, deletedAt: null, ...(purchaseId ? { purchaseId, purchase: { deletedAt: null } } : {}) },
       select: { id: true, category: true, customTitle: true, originalName: true },
     });
     if (!document) throw new NotFoundException('Ù…Ø¯Ø±Ú© Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.');

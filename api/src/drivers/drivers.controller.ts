@@ -1,9 +1,9 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { WorkflowStage } from '@prisma/client';
 import { AuthGuard } from '../common/auth.guard';
 import { CurrentUser, type AuthenticatedUser } from '../common/auth';
 import { RolesGuard } from '../common/roles.guard';
-import { ArchiveDriverDto, CreateDriverDto, CreatePurchaseDto, RecordInstallmentContactDto, RecordInstallmentPaymentDto, SaveDraftDto, StoreSettlementDto, WorkflowActionDto } from './drivers.dto';
+import { ArchiveDriverDto, CreateDriverDto, CreatePurchaseDto, DeletePurchaseDto, RecordInstallmentContactDto, RecordInstallmentPaymentDto, SaveDraftDto, StoreSettlementDto, WorkflowActionDto } from './drivers.dto';
 import { DriversService } from './drivers.service';
 import { stageLabels } from './workflow';
 
@@ -32,6 +32,11 @@ export class DriversController {
   @Post(':id/purchases')
   createPurchase(@Param('id', ParseUUIDPipe) id: string, @Body() body: CreatePurchaseDto, @CurrentUser() actor: AuthenticatedUser) {
     return this.drivers.createPurchase(id, body, actor);
+  }
+
+  @Delete(':id/purchases/:purchaseId')
+  deletePurchase(@Param('id', ParseUUIDPipe) id: string, @Param('purchaseId', ParseUUIDPipe) purchaseId: string, @Body() body: DeletePurchaseDto, @CurrentUser() actor: AuthenticatedUser) {
+    return this.drivers.deletePurchase(id, purchaseId, body, actor);
   }
 
   @Get(':id/purchases')

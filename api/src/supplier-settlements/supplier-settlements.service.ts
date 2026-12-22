@@ -39,9 +39,9 @@ export class SupplierSettlementsService {
 
   async eligibleDrivers() {
     return this.prisma.driver.findMany({
-      where: { archivedAt: null, purchases: { some: { currentStage: { in: [...productMaintenanceStages] } } } },
+      where: { archivedAt: null, purchases: { some: { deletedAt: null, currentStage: { in: [...productMaintenanceStages] } } } },
       orderBy: { updatedAt: 'desc' },
-      select: { id: true, fullName: true, mobile: true, archivedAt: true, purchases: { where: { currentStage: { in: [...productMaintenanceStages] } }, orderBy: { sequence: 'desc' }, select: { id: true, sequence: true, currentStage: true } } },
+      select: { id: true, fullName: true, mobile: true, archivedAt: true, purchases: { where: { deletedAt: null, currentStage: { in: [...productMaintenanceStages] } }, orderBy: { sequence: 'desc' }, select: { id: true, sequence: true, currentStage: true } } },
     }).then((drivers) => drivers.flatMap((driver) => driver.purchases.map((purchase) => ({
       id: driver.id,
       fullName: driver.fullName,
@@ -58,7 +58,7 @@ export class SupplierSettlementsService {
     const title = nonEmptyText(input.title, 'عنوان کالا');
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Driver" WHERE "id" = ${input.driverId}::uuid FOR UPDATE`;
-      const purchase = input.purchaseId ? await tx.driverPurchase.findFirst({ where: { id: input.purchaseId, driverId: input.driverId, currentStage: { in: [...productMaintenanceStages] }, driver: { archivedAt: null } }, include: { driver: { select: { id: true, fullName: true, archivedAt: true } } } }) : await tx.driverPurchase.findFirst({ where: { driverId: input.driverId, currentStage: { in: [...productMaintenanceStages] }, driver: { archivedAt: null } }, orderBy: { sequence: 'desc' }, include: { driver: { select: { id: true, fullName: true, archivedAt: true } } } });
+      const purchase = input.purchaseId ? await tx.driverPurchase.findFirst({ where: { id: input.purchaseId, driverId: input.driverId, deletedAt: null, currentStage: { in: [...productMaintenanceStages] }, driver: { archivedAt: null } }, include: { driver: { select: { id: true, fullName: true, archivedAt: true } } } }) : await tx.driverPurchase.findFirst({ where: { driverId: input.driverId, deletedAt: null, currentStage: { in: [...productMaintenanceStages] }, driver: { archivedAt: null } }, orderBy: { sequence: 'desc' }, include: { driver: { select: { id: true, fullName: true, archivedAt: true } } } });
       if (!purchase) throw new NotFoundException('خرید تحویل‌شده یا تکمیل‌شده‌ای برای این راننده پیدا نشد.');
       const driver = purchase.driver;
       const product = await tx.driverProduct.create({
@@ -86,8 +86,8 @@ export class SupplierSettlementsService {
 
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "DriverProduct" WHERE "id" = ${productId}::uuid FOR UPDATE`;
-      const product = await tx.driverProduct.findUnique({
-        where: { id: productId },
+      const product = await tx.driverProduct.findFirst({
+        where: { id: productId, purchase: { deletedAt: null } },
         include: { driver: { select: { id: true, fullName: true, mobile: true, archivedAt: true } }, purchase: { select: { currentStage: true } } },
       });
       if (!product || product.driver.archivedAt || !productMaintenanceStages.some((stage) => stage === product.purchase.currentStage)) {
@@ -121,7 +121,7 @@ export class SupplierSettlementsService {
   async list(page = 1, pageSize = 10, rawSearch = '') {
     const currentPage = Math.max(1, Math.floor(page || 1));
     const size = [10, 20, 50].includes(pageSize) ? pageSize : 10;
-    const where = { purchase: { currentStage: { in: [...settlementDriverStages] } }, driver: { archivedAt: null } };
+    const where = { purchase: { deletedAt: null, currentStage: { in: [...settlementDriverStages] } }, driver: { archivedAt: null } };
     const search = normalizeSupplierSearchTerm(rawSearch.trim());
     const productTitle = normalizedSupplierSearchColumn('product."title"');
     const latestTitle = normalizedSupplierSearchColumn('latest_settlement."productTitleSnapshot"');
@@ -156,6 +156,7 @@ export class SupplierSettlementsService {
           WHERE settlement."productId" = product."id"
         ) AS paid ON TRUE
         WHERE driver."archivedAt" IS NULL
+          AND purchase."deletedAt" IS NULL
           AND purchase."currentStage" IN (${stages})
           ${searchCondition}
         ORDER BY
@@ -183,6 +184,7 @@ export class SupplierSettlementsService {
           LIMIT 1
         ) AS latest_settlement ON TRUE
         WHERE driver."archivedAt" IS NULL
+          AND purchase."deletedAt" IS NULL
           AND purchase."currentStage" IN (${stages})
           ${searchCondition}
       `.then((rows) => rows[0]?.count ?? 0) : this.prisma.driverProduct.count({ where }),
@@ -269,8 +271,8 @@ export class SupplierSettlementsService {
 
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "DriverProduct" WHERE "id" = ${productId}::uuid FOR UPDATE`;
-      const product = await tx.driverProduct.findUnique({
-        where: { id: productId },
+      const product = await tx.driverProduct.findFirst({
+        where: { id: productId, purchase: { deletedAt: null } },
         include: { driver: { select: { id: true, archivedAt: true } }, purchase: { select: { currentStage: true } }, supplierPayable: { select: { payableTotal: true, storeName: true } }, supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, storeName: true, productTitleSnapshot: true, quantitySnapshot: true, saleTotalSnapshot: true, payableTotalSnapshot: true } } },
       });
       if (!product || product.driver.archivedAt || !settlementDriverStages.some((stage) => stage === product.purchase.currentStage)) throw new NotFoundException('کالا در مرحلهٔ قرارداد یا مراحل بعد پیدا نشد.');
@@ -341,8 +343,8 @@ export class SupplierSettlementsService {
     }
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "DriverProduct" WHERE "id" = ${productId}::uuid FOR UPDATE`;
-      const product = await tx.driverProduct.findUnique({
-        where: { id: productId },
+      const product = await tx.driverProduct.findFirst({
+        where: { id: productId, purchase: { deletedAt: null } },
         include: { driver: { select: { id: true, archivedAt: true } }, purchase: { select: { currentStage: true } }, supplierPayable: { select: { payableTotal: true, storeName: true } }, supplierSettlements: { orderBy: { createdAt: 'asc' }, select: { amount: true, payableTotalSnapshot: true, storeName: true } } },
       });
       if (!product || product.driver.archivedAt || !settlementDriverStages.some((stage) => stage === product.purchase.currentStage)) throw new NotFoundException('کالا در مرحلهٔ قرارداد یا مراحل بعد پیدا نشد.');

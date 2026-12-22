@@ -144,8 +144,44 @@ test('supplier settlement driver picker finds dossiers by purchase stage', async
     driver: { findMany: async (args) => { query = args; return [{ id: 'driver-1', fullName: 'Test Driver', mobile: '0912', purchases: [{ id: 'purchase-1', sequence: 1 }] }]; } },
   });
   assert.deepEqual(await service.eligibleDrivers(), [{ id: 'driver-1', fullName: 'Test Driver', mobile: '0912', eligiblePurchaseId: 'purchase-1', eligiblePurchaseSequence: 1 }]);
-  assert.deepEqual(query.where, { archivedAt: null, purchases: { some: { currentStage: { in: ['COMPLETED', 'DELIVERY_FINAL_DOCS'] } } } });
+  assert.deepEqual(query.where, { archivedAt: null, purchases: { some: { deletedAt: null, currentStage: { in: ['COMPLETED', 'DELIVERY_FINAL_DOCS'] } } } });
   assert.deepEqual(query.select.purchases.where.currentStage.in, ['COMPLETED', 'DELIVERY_FINAL_DOCS']);
+});
+
+test('purchase deletion is limited to early stages and leaves a reasoned dossier audit event', async () => {
+  let updateArgs;
+  let auditData;
+  let lockQuery;
+  const tx = {
+    $queryRaw: async (query) => { lockQuery = query; return [{ id: 'purchase-1' }]; },
+    driverPurchase: {
+      findFirst: async () => ({ id: 'purchase-1', sequence: 2, currentStage: 'PROFORMA_PAYMENT_RESERVATION' }),
+      updateMany: async (args) => { updateArgs = args; return { count: 1 }; },
+    },
+    auditEvent: { create: async ({ data }) => { auditData = data; } },
+  };
+  const service = new DriversService({ $transaction: async (callback) => callback(tx) });
+
+  assert.deepEqual(
+    await service.deletePurchase('driver-1', 'purchase-1', { reason: '  ثبت اشتباه  ' }, actor('sales', 'SALES_OPERATIONS')),
+    { success: true },
+  );
+  assert.ok(lockQuery);
+  assert.equal(updateArgs.where.deletedAt, null);
+  assert.equal(updateArgs.data.deletedAt instanceof Date, true);
+  assert.deepEqual(auditData.details, { purchaseSequence: 2, lastStage: 'PROFORMA_PAYMENT_RESERVATION', reason: 'ثبت اشتباه' });
+  assert.equal(auditData.eventType, 'PURCHASE_DELETED');
+
+  const lateStageService = new DriversService({
+    $transaction: async (callback) => callback({
+      $queryRaw: async () => [],
+      driverPurchase: { findFirst: async () => ({ id: 'purchase-1', sequence: 2, currentStage: 'CONTRACT_CHEQUE' }) },
+    }),
+  });
+  await assert.rejects(
+    lateStageService.deletePurchase('driver-1', 'purchase-1', { reason: 'ثبت اشتباه' }, actor('sales', 'SALES_OPERATIONS')),
+    ConflictException,
+  );
 });
 
 test('supplier settlement list reports remaining debt across all pages using saved and legacy payable data', async () => {

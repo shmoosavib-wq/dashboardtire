@@ -94,7 +94,7 @@ export class SmsReminderWorker implements OnModuleInit, OnModuleDestroy {
 
     const installmentDay = shiftDateKey(dateKey(now), 5);
     const installments = await this.prisma.driverInstallment.findMany({
-      where: { paidAt: null, dueAt: dateRange(installmentDay) },
+      where: { paidAt: null, dueAt: dateRange(installmentDay), purchase: { deletedAt: null } },
       select: { id: true, driverId: true },
     });
     if (installments.length) {
@@ -121,7 +121,10 @@ export class SmsReminderWorker implements OnModuleInit, OnModuleDestroy {
       where: { status: SmsReminderStatus.PENDING },
       orderBy: { createdAt: 'asc' },
       take: 100,
-      include: { driver: { select: { fullName: true, mobile: true, currentStage: true, archivedAt: true } }, installment: true },
+      include: {
+        driver: { select: { fullName: true, mobile: true, currentStage: true, archivedAt: true } },
+        installment: { include: { purchase: { select: { deletedAt: true } } } },
+      },
     });
 
     for (const reminder of pending) {
@@ -134,6 +137,7 @@ export class SmsReminderWorker implements OnModuleInit, OnModuleDestroy {
       const eligible = reminder.type === SmsReminderType.INTENT_FOLLOW_UP
         ? reminder.driver.currentStage === 'NEED_DECLARED' && reminder.driver.archivedAt === null
         : reminder.installment !== null
+          && reminder.installment.purchase.deletedAt === null
           && reminder.installment.paidAt === null
           && reminder.installment.dueAt.getTime() > Date.now();
       if (!eligible || !reminder.driver.mobile) {

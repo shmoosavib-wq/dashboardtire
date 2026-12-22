@@ -44,6 +44,10 @@ export default function DriverPanel({ driverId, purchaseId: requestedPurchaseId,
   const [editError, setEditError] = useState('');
   const [editBusy, setEditBusy] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [purchaseToDelete, setPurchaseToDelete] = useState<{ id: string; sequence: number } | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const loadVersion = useRef(0);
 
   async function load(options: { preserveCurrentPayload?: boolean } = {}) {
@@ -82,11 +86,12 @@ export default function DriverPanel({ driverId, purchaseId: requestedPurchaseId,
       if (event.key !== 'Escape') return;
       if (editingStage) setEditingStage(null);
       else if (archiveOpen) setArchiveOpen(false);
+      else if (purchaseToDelete) setPurchaseToDelete(null);
       else onClose();
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, archiveOpen, editingStage]);
+  }, [onClose, archiveOpen, editingStage, purchaseToDelete]);
 
   async function saveDraft() {
     if (!driver) return;
@@ -246,13 +251,29 @@ export default function DriverPanel({ driverId, purchaseId: requestedPurchaseId,
     finally { setBusy(false); }
   }
 
+  async function deletePurchase() {
+    if (!driver || !purchaseToDelete || deleteReason.trim().length < 2) return;
+    setDeleteBusy(true); setDeleteError('');
+    try {
+      await api(`/drivers/${driver.id}/purchases/${purchaseToDelete.id}`, { method: 'DELETE', body: jsonBody({ reason: deleteReason.trim() }) });
+      const nextPurchase = driver.purchases?.find((purchase) => purchase.id !== purchaseToDelete.id);
+      if (driver.purchaseId === purchaseToDelete.id) onSelectPurchase?.(nextPurchase?.id || '');
+      setPurchaseToDelete(null); setDeleteReason('');
+      if (driver.purchaseId !== purchaseToDelete.id) await load();
+      onChanged();
+      notify(`خرید ${faNumber(purchaseToDelete.sequence)} از فهرست فعال حذف شد و رویداد آن در تاریخچهٔ پرونده ثبت شد.`);
+    } catch (reason) {
+      setDeleteError(reason instanceof Error ? reason.message : 'حذف خرید انجام نشد.');
+    } finally { setDeleteBusy(false); }
+  }
+
   if (viewMode === 'dossier') return <div className="dossier-page">
     <div className="dossier-sticky-actions">
       <div className="dossier-sticky-left">
         <button className="icon-button" onClick={onClose} aria-label="بازگشت">←</button>
         <strong>پرونده راننده</strong>
-        <span className="status-pill">{stageList.find((item) => item.id === driver.currentStage)?.compact || 'تکمیل‌شده'}</span>
-        <span className="status-pill">خرید {faNumber(driver.purchaseSequence || 1)}</span><span className="status-pill">{statusLabel[driver.stageStatus] || statusLabel[driver.currentStage]}</span>
+        {driver.purchaseId && <span className="status-pill">{stageList.find((item) => item.id === driver.currentStage)?.compact || 'تکمیل‌شده'}</span>}
+        {driver.purchaseId && <><span className="status-pill">خرید {faNumber(driver.purchaseSequence || 1)}</span><span className="status-pill">{statusLabel[driver.stageStatus] || statusLabel[driver.currentStage]}</span></>}
       </div>
       <div className="dossier-sticky-right">
         {isArchived ? <button className="btn subtle" onClick={() => void doRestore()} disabled={!can(user, 'SUPER_ADMIN') || busy}>بازگردانی پرونده</button> : can(user, 'SALES_OPERATIONS') && <button className="btn danger-ghost" onClick={() => setArchiveOpen(true)}>آرشیو پرونده</button>}
@@ -273,13 +294,13 @@ export default function DriverPanel({ driverId, purchaseId: requestedPurchaseId,
     <div className="dossier-sections">
       <section className="dossier-block">
         <div className="section-head"><div><h3>خریدهای این پرونده</h3><p>مرحله و اطلاعات هر خرید جداگانه نگهداری می‌شود.</p></div>{can(user, 'SALES_OPERATIONS') && !isArchived && <button className="btn primary" disabled={busy} onClick={() => void createPurchase()}>خرید جدید</button>}</div>
-        <div className="purchase-list">{driver.purchases?.map((purchase) => <button type="button" key={purchase.id} className={'purchase-card ' + (purchase.id === driver.purchaseId ? 'active' : '')} onClick={() => onSelectPurchase?.(purchase.id)}><span>خرید {faNumber(purchase.sequence)}</span><strong>{purchase.label}</strong><small>{stageList.find((stage) => stage.id === purchase.currentStage)?.title || 'تکمیل‌شده'} · {statusLabel[purchase.stageStatus] || statusLabel[purchase.currentStage]}</small></button>)}</div>
+        <div className="purchase-list">{driver.purchases?.length ? driver.purchases.map((purchase) => <div className="purchase-card-shell" key={purchase.id}><button type="button" className={'purchase-card ' + (purchase.id === driver.purchaseId ? 'active' : '')} onClick={() => onSelectPurchase?.(purchase.id)}><span>خرید {faNumber(purchase.sequence)}</span><strong>{purchase.label}</strong><small>{stageList.find((stage) => stage.id === purchase.currentStage)?.title || 'تکمیل‌شده'} · {statusLabel[purchase.stageStatus] || statusLabel[purchase.currentStage]}</small></button>{can(user, 'SALES_OPERATIONS') && !isArchived && ['NEED_DECLARED', 'APP_VERIFICATION', 'CREDIT_REVIEW', 'PROFORMA_PAYMENT_RESERVATION'].includes(purchase.currentStage) && <button type="button" className="btn small danger-ghost purchase-delete-button" disabled={busy || deleteBusy} onClick={() => { setPurchaseToDelete({ id: purchase.id, sequence: purchase.sequence }); setDeleteReason(''); setDeleteError(''); }}>حذف خرید</button>}</div>) : <div className="empty-state compact">خرید فعالی وجود ندارد؛ رویدادهای خریدهای حذف‌شده در تاریخچهٔ پرونده باقی می‌مانند.</div>}</div>
       </section>
-      <section className="dossier-block dossier-documents"><DocumentsTab driver={driver} user={user} onUploaded={load} notify={notify} /></section>
-      {(driver.currentStage === 'DELIVERY_FINAL_DOCS' || driver.currentStage === 'COMPLETED') && !driver.documents?.some((document) => document.category === 'SATISFACTION_VIDEO') && <div className="alert missing-video-warning" role="status">{'\u0648\u06cc\u062f\u0626\u0648\u06cc \u0631\u0636\u0627\u06cc\u062a \u0628\u0627\u0631\u06af\u0630\u0627\u0631\u06cc \u0646\u0634\u062f\u0647'}</div>}
-      <div className="dossier-stepper"><div className="stage-line">{stageList.map((stage, index) => { const done = stageIndex > index || driver.currentStage === 'COMPLETED'; const current = stage.id === driver.currentStage; return <div className={'stage-node ' + (done ? 'done ' : '') + (current ? 'current' : '')} key={stage.id}><span>{done ? '✓' : faNumber(index + 1)}</span><small>{stage.compact}</small></div>; })}</div><span className="status-pill">{statusLabel[driver.stageStatus] || statusLabel[driver.currentStage]}</span></div>
+      {driver.purchaseId && <section className="dossier-block dossier-documents"><DocumentsTab driver={driver} user={user} onUploaded={load} notify={notify} /></section>}
+      {driver.purchaseId && (driver.currentStage === 'DELIVERY_FINAL_DOCS' || driver.currentStage === 'COMPLETED') && !driver.documents?.some((document) => document.category === 'SATISFACTION_VIDEO') && <div className="alert missing-video-warning" role="status">{'\u0648\u06cc\u062f\u0626\u0648\u06cc \u0631\u0636\u0627\u06cc\u062a \u0628\u0627\u0631\u06af\u0630\u0627\u0631\u06cc \u0646\u0634\u062f\u0647'}</div>}
+      {driver.purchaseId && <><div className="dossier-stepper"><div className="stage-line">{stageList.map((stage, index) => { const done = stageIndex > index || driver.currentStage === 'COMPLETED'; const current = stage.id === driver.currentStage; return <div className={'stage-node ' + (done ? 'done ' : '') + (current ? 'current' : '')} key={stage.id}><span>{done ? '✓' : faNumber(index + 1)}</span><small>{stage.compact}</small></div>; })}</div><span className="status-pill">{statusLabel[driver.stageStatus] || statusLabel[driver.currentStage]}</span></div>
       <section className="dossier-block"><DossierOverview driver={driver} /></section>
-      <section className="dossier-block"><StageHistory driver={driver} user={user} onEdit={editPreviousStage} /></section>
+      <section className="dossier-block"><StageHistory driver={driver} user={user} onEdit={editPreviousStage} /></section></>}
       <section className="dossier-block"><HistoryTab events={driver.auditEvents || []} /></section>
     </div>
     {editingStage && <div className="workflow-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setEditingStage(null)}>
@@ -302,6 +323,7 @@ export default function DriverPanel({ driverId, purchaseId: requestedPurchaseId,
       </section>
     </div>}
     {archiveOpen && <ArchiveModal onClose={() => setArchiveOpen(false)} onSubmit={archive} busy={busy} />}
+    {purchaseToDelete && <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && !deleteBusy && setPurchaseToDelete(null)}><section className="modal compact-modal" role="dialog" aria-modal="true" aria-labelledby="delete-purchase-title"><div className="modal-head"><div><div className="eyebrow">حذف از گردش فروش</div><h2 id="delete-purchase-title">خرید {faNumber(purchaseToDelete.sequence)} حذف شود؟</h2><p>این خرید از فهرست مراحل و شاخص‌های فروش داشبورد کنار می‌رود. تاریخچه و اطلاعات مالی حفظ می‌شوند؛ مبالغی که واقعاً دریافت شده‌اند در جریان نقدی باقی می‌مانند.</p></div><button type="button" className="icon-button" onClick={() => setPurchaseToDelete(null)} disabled={deleteBusy} aria-label="بستن">×</button></div><label className="field">علت حذف<textarea rows={3} maxLength={500} value={deleteReason} onChange={(event) => { setDeleteReason(event.target.value); setDeleteError(''); }} placeholder="مثلاً خرید اشتباه ثبت شده است" /></label>{deleteError && <div className="alert error" role="alert">{deleteError}</div>}<div className="modal-actions"><button type="button" className="btn" onClick={() => setPurchaseToDelete(null)} disabled={deleteBusy}>انصراف</button><button type="button" className="btn danger" onClick={() => void deletePurchase()} disabled={deleteBusy || deleteReason.trim().length < 2}>{deleteBusy ? 'در حال حذف…' : 'حذف خرید'}</button></div></section></div>}
   </div>;
 
   return <div className="workflow-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>

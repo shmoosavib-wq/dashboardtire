@@ -14,6 +14,10 @@ export class CreatePurchaseDto {
   @IsOptional() @IsString() @Length(1, 160) productHint?: string;
 }
 
+export class DeletePurchaseDto {
+  @IsString() @Length(2, 500) reason!: string;
+}
+
 export class SaveDraftDto {
   @IsEnum(WorkflowStage) stage!: WorkflowStage;
   @IsObject() payload!: Record<string, unknown>;
