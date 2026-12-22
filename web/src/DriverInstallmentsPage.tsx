@@ -156,7 +156,7 @@ function RecordContactModal({ driver, installment, onClose, onSaved }: {
   </div>;
 }
 
-export default function DriverInstallmentsPage({ notify }: { notify: (message: string) => void }) {
+export default function DriverInstallmentsPage({ notify, onOpenDossier }: { notify: (message: string) => void; onOpenDossier: (driverId: string, purchaseId?: string) => void }) {
   const [drivers, setDrivers] = useState<InstallmentDriver[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -292,7 +292,7 @@ export default function DriverInstallmentsPage({ notify }: { notify: (message: s
               return <Fragment key={driver.purchaseId}>
                 <tr className={`installment-driver-row${overdue ? ' has-overdue' : dueSoon ? ' has-due-soon' : ''}`}>
                   <td className="row-number">{faNumber((currentPage - 1) * pageSize + index + 1)}</td>
-                  <td><div className="installment-driver-name"><strong>{driver.fullName}</strong><small>{faDigits(driver.mobile)}{driver.archivedAt && <span className="archive-tag">آرشیو</span>}</small></div></td>
+                  <td><div className="installment-driver-name"><button type="button" className="supplier-driver-link" onClick={() => onOpenDossier(driver.id, driver.purchaseId)} aria-label={`مشاهدهٔ پروندهٔ ${driver.fullName}`}>{driver.fullName}</button><small>{faDigits(driver.mobile)}{driver.archivedAt && <span className="archive-tag">آرشیو</span>}</small></div></td>
                   <td className="installment-products">{driver.products.length ? driver.products.map((item) => `${item.title} (${faNumber(item.quantity)})`).join('، ') : '—'}</td>
                   <td>{driver.initialPaymentAmount ? <><strong>{formatMoney(driver.initialPaymentAmount)} تومان</strong><small className="installment-subdate">{displayInstallmentDate(driver.initialPaymentDate)}</small></> : '—'}</td>
                   <td>{driver.needsPlan ? 'برنامه ثبت نشده' : <><strong>{faNumber(paidCount)} از {faNumber(totalPaymentCount)} پرداخت‌شده</strong><small className="installment-subdate">{nextDue ? `قسط ${faNumber(nextDue.number)}: ${displayInstallmentDate(nextDue.dueAt)}` : 'قسط پرداخت‌نشده‌ای باقی نمانده'}</small></>}</td>

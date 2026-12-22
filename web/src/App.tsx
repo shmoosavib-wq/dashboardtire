@@ -91,7 +91,7 @@ export default function App() {
               : section === 'users' && isAdmin
               ? <UsersPage notify={flash} />
               : section === 'audit' && isAdmin ? <AuditPage />
-              : section === 'installments' && can(user, 'LEGAL_FINANCE') ? <DriverInstallmentsPage notify={flash} />
+              : section === 'installments' && can(user, 'LEGAL_FINANCE') ? <DriverInstallmentsPage notify={flash} onOpenDossier={(id, purchaseId) => { setSelectedPurchaseId(purchaseId || null); setPanelMode('dossier'); setSelectedId(id); }} />
               : section === 'supplier-settlements' && can(user, 'LEGAL_FINANCE') ? <SupplierSettlementsPage notify={flash} onOpenDossier={(id, purchaseId) => { setSelectedPurchaseId(purchaseId || null); setPanelMode('dossier'); setSelectedId(id); }} />
               : <DriversPage refreshToken={driversRefresh} mode={section === 'archive' ? 'archive' : section === 'drivers' ? 'drivers' : 'flow'} user={user} notify={flash} selectedStage={flowStage} onStageChange={setFlowStage} onOpen={(id, view, purchaseId) => { setSelectedPurchaseId(purchaseId || null); setPanelMode(view || (section === 'flow' ? 'flow' : 'dossier')); setSelectedId(id); }} />}
         </section>

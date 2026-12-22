@@ -156,6 +156,7 @@ test('supplier settlement list reports remaining debt across all pages using sav
     { quantity: 1, supplyUnitCost: null, supplierPayable: null, supplierSettlements: [] },
   ];
   const service = new SupplierSettlementsService({
+    $queryRaw: async () => [],
     driverProduct: {
       findMany: async (args) => args.select ? balanceRows : [],
       count: async () => 4,

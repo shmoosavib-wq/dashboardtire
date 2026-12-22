@@ -153,6 +153,8 @@ export default function SupplierSettlementsPage({ notify, onOpenDossier }: { not
   const [result, setResult] = useState<ProductPage>({ items: [], total: 0, page: 1, pageSize: 10, totalPages: 0, remainingDebtTotal: '0' });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<SupplierProduct | null>(null);
@@ -161,17 +163,24 @@ export default function SupplierSettlementsPage({ notify, onOpenDossier }: { not
   const [debtOnly, setDebtOnly] = useState(false);
   const [refresh, setRefresh] = useState(0);
 
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setAppliedSearch(search.trim()), 250);
+    return () => window.clearTimeout(timeout);
+  }, [search]);
+
   async function load() {
     setLoading(true);
     setError('');
     try {
-      setResult(await api<ProductPage>(`/supplier-settlements?page=${page}&pageSize=${pageSize}`));
+      const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      if (appliedSearch) params.set('search', appliedSearch);
+      setResult(await api<ProductPage>(`/supplier-settlements?${params.toString()}`));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'دریافت فهرست تسویه‌ها انجام نشد.');
     } finally { setLoading(false); }
   }
 
-  useEffect(() => { void load(); }, [page, pageSize, refresh]);
+  useEffect(() => { void load(); }, [page, pageSize, refresh, appliedSearch]);
 
   async function saved(message: string) {
     setSelectedProduct(null);
@@ -191,7 +200,8 @@ export default function SupplierSettlementsPage({ notify, onOpenDossier }: { not
     <div className="page-heading"><div><div className="eyebrow">تعهد و پرداخت خریدها</div><h1>تسویه با تأمین‌کنندگان</h1><p>بدهی و پرداخت تأمین‌کننده را از مرحلهٔ قرارداد ثبت کنید؛ این ثبت، مرحلهٔ خرید راننده را جلو نمی‌برد و به‌معنای تحویل کالا نیست.</p></div><button type="button" className="btn primary" onClick={() => setAddProductOpen(true)}>افزودن قلم خرید</button></div>
     {error && <div className="alert error" role="alert">{error}<button type="button" className="text-button" onClick={() => void load()}>تلاش دوباره</button></div>}
     {!loading && !error && <section className="supplier-debt-summary" aria-label="مجموع باقیمانده تسویه با تأمین‌کنندگان"><div><strong>مجموع باقیمانده تسویه</strong><small>جمع ماندهٔ بدهی ثبت‌شده برای همهٔ کالاها</small></div><b>{formatMoney(result.remainingDebtTotal)} تومان</b></section>}
-    {loading ? <LoadingIndicator label="در حال دریافت کالاهای مرحلهٔ قرارداد و بعد از آن…" /> : !result.items.length ? <div className="empty-state"><b>هنوز کالایی در مرحلهٔ قرارداد یا مراحل بعد برای تسویه ثبت نشده است.</b><span>از «افزودن قلم خرید» برای ثبت دستی کالای پرونده‌های قدیمی استفاده کنید.</span></div> : <>
+    <div className="toolbar supplier-settlement-toolbar"><label className="search-box"><span aria-hidden="true">⌕</span><input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="جست‌وجوی راننده، موبایل، کالا یا تأمین‌کننده" aria-label="جست‌وجوی تسویه‌های تأمین‌کنندگان" /></label>{search && <button type="button" className="btn small" onClick={() => { setSearch(''); setPage(1); }}>پاک‌کردن</button>}</div>
+    {loading ? <LoadingIndicator label="در حال دریافت کالاهای مرحلهٔ قرارداد و بعد از آن…" /> : !result.items.length ? <div className="empty-state">{appliedSearch ? <><b>نتیجه‌ای برای «{appliedSearch}» پیدا نشد.</b><span>نام راننده، شماره موبایل، عنوان کالا یا نام تأمین‌کننده را بررسی کنید.</span></> : <><b>هنوز کالایی در مرحلهٔ قرارداد یا مراحل بعد برای تسویه ثبت نشده است.</b><span>از «افزودن قلم خرید» برای ثبت دستی کالای پرونده‌های قدیمی استفاده کنید.</span></>}</div> : <>
       <div className="table-wrap supplier-settlement-table-wrap"><table className="data-table mobile-card-table supplier-settlement-table">
         <thead><tr><th>#</th><th>کالا</th><th>راننده</th><th>مبلغ فروش</th><th>فروشگاه / تأمین‌کننده</th><th>بدهی تأمین‌کننده</th><th>پرداخت‌شده</th><th>اقدام</th></tr></thead>
         <tbody>{result.items.map((product, index) => <tr key={product.id}>

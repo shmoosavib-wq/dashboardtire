@@ -7,6 +7,31 @@ import { SUPPLIER_STORE_NAMES, type AddPurchaseProductDto, type CreateSupplierSe
 
 const settlementDriverStages = ['CONTRACT_CHEQUE', 'DELIVERY_FINAL_DOCS', 'COMPLETED'] as const;
 const productMaintenanceStages = ['COMPLETED', 'DELIVERY_FINAL_DOCS'] as const;
+const SEARCH_FROM = '\u0643\u064a\u0649\u0623\u0625\u0622\u0671\u0629\u06c0\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9';
+const SEARCH_TO = '\u06a9\u06cc\u06cc\u0627\u0627\u0627\u0627\u0647\u064701234567890123456789';
+const SEARCH_MARKS = '[\u064b-\u065f\u0670\u0640]';
+
+function normalizeSupplierSearchTerm(value: string) {
+  return value.normalize('NFKC')
+    .replace(/[\u0643\u064a\u0649\u0623\u0625\u0622\u0671\u0629\u06c0]/g, (char) => ({
+      '\u0643': '\u06a9', '\u064a': '\u06cc', '\u0649': '\u06cc',
+      '\u0623': '\u0627', '\u0625': '\u0627', '\u0622': '\u0627', '\u0671': '\u0627',
+      '\u0629': '\u0647', '\u06c0': '\u0647',
+    }[char] || char))
+    .replace(/[\u0660-\u0669]/g, (char) => String(char.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (char) => String(char.charCodeAt(0) - 0x06f0))
+    .replace(/[\u064b-\u065f\u0670\u0640\u200c\u200d]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLocaleLowerCase('fa-IR');
+}
+
+function normalizedSupplierSearchColumn(column: string) {
+  return Prisma.sql`regexp_replace(
+    replace(replace(translate(lower(coalesce(${Prisma.raw(column)}, '')), ${SEARCH_FROM}, ${SEARCH_TO}), chr(8204), ''), chr(8205), ''),
+    ${SEARCH_MARKS}, '', 'g'
+  )`;
+}
 
 @Injectable()
 export class SupplierSettlementsService {
@@ -93,27 +118,74 @@ export class SupplierSettlementsService {
     });
   }
 
-  async list(page = 1, pageSize = 10) {
+  async list(page = 1, pageSize = 10, rawSearch = '') {
     const currentPage = Math.max(1, Math.floor(page || 1));
     const size = [10, 20, 50].includes(pageSize) ? pageSize : 10;
     const where = { purchase: { currentStage: { in: [...settlementDriverStages] } }, driver: { archivedAt: null } };
-    const [products, total, balanceProducts] = await Promise.all([
-      this.prisma.driverProduct.findMany({
-        where,
-        skip: (currentPage - 1) * size,
-        take: size,
-        orderBy: [{ driver: { fullName: 'asc' } }, { title: 'asc' }],
-        include: {
-          driver: { select: { id: true, fullName: true, mobile: true, archivedAt: true } },
-          purchase: { select: { id: true, sequence: true, currentStage: true } },
-          supplierPayable: { select: { payableTotal: true, storeName: true } },
-          supplierSettlements: {
-            orderBy: { createdAt: 'asc' },
-            include: { registeredBy: { select: { name: true } } },
-          },
-        },
-      }),
-      this.prisma.driverProduct.count({ where }),
+    const search = normalizeSupplierSearchTerm(rawSearch.trim());
+    const productTitle = normalizedSupplierSearchColumn('product."title"');
+    const latestTitle = normalizedSupplierSearchColumn('latest_settlement."productTitleSnapshot"');
+    const driverName = normalizedSupplierSearchColumn('driver."fullName"');
+    const driverMobile = normalizedSupplierSearchColumn('driver."mobile"');
+    const supplierName = normalizedSupplierSearchColumn('COALESCE(payable."storeName", latest_settlement."storeName")');
+    const stages = Prisma.join(settlementDriverStages.map((stage) => Prisma.sql`${stage}::"WorkflowStage"`));
+    const searchCondition = search ? Prisma.sql`AND (
+      strpos(${productTitle}, ${search}) > 0
+      OR strpos(${latestTitle}, ${search}) > 0
+      OR strpos(${driverName}, ${search}) > 0
+      OR strpos(${driverMobile}, ${search}) > 0
+      OR strpos(${supplierName}, ${search}) > 0
+    )` : Prisma.empty;
+    const [orderedProductIds, total, balanceProducts] = await Promise.all([
+      this.prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT product."id"
+        FROM "DriverProduct" AS product
+        INNER JOIN "Driver" AS driver ON driver."id" = product."driverId"
+        INNER JOIN "DriverPurchase" AS purchase ON purchase."id" = product."purchaseId"
+        LEFT JOIN "SupplierPayable" AS payable ON payable."productId" = product."id"
+        LEFT JOIN LATERAL (
+          SELECT settlement."payableTotalSnapshot", settlement."productTitleSnapshot", settlement."storeName"
+          FROM "SupplierSettlementRecord" AS settlement
+          WHERE settlement."productId" = product."id"
+          ORDER BY settlement."createdAt" DESC, settlement."id" DESC
+          LIMIT 1
+        ) AS latest_settlement ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT COALESCE(SUM(settlement."amount"), 0)::bigint AS "paidTotal"
+          FROM "SupplierSettlementRecord" AS settlement
+          WHERE settlement."productId" = product."id"
+        ) AS paid ON TRUE
+        WHERE driver."archivedAt" IS NULL
+          AND purchase."currentStage" IN (${stages})
+          ${searchCondition}
+        ORDER BY
+          CASE
+            WHEN COALESCE(payable."payableTotal", latest_settlement."payableTotalSnapshot", product."supplyUnitCost" * product."quantity") IS NULL
+              OR COALESCE(payable."payableTotal", latest_settlement."payableTotalSnapshot", product."supplyUnitCost" * product."quantity") > paid."paidTotal"
+            THEN 0 ELSE 1
+          END ASC,
+          product."createdAt" DESC,
+          product."id" DESC
+        LIMIT ${size}
+        OFFSET ${(currentPage - 1) * size}
+      `,
+      search ? this.prisma.$queryRaw<Array<{ count: number }>>`
+        SELECT COUNT(*)::int AS "count"
+        FROM "DriverProduct" AS product
+        INNER JOIN "Driver" AS driver ON driver."id" = product."driverId"
+        INNER JOIN "DriverPurchase" AS purchase ON purchase."id" = product."purchaseId"
+        LEFT JOIN "SupplierPayable" AS payable ON payable."productId" = product."id"
+        LEFT JOIN LATERAL (
+          SELECT settlement."productTitleSnapshot", settlement."storeName"
+          FROM "SupplierSettlementRecord" AS settlement
+          WHERE settlement."productId" = product."id"
+          ORDER BY settlement."createdAt" DESC, settlement."id" DESC
+          LIMIT 1
+        ) AS latest_settlement ON TRUE
+        WHERE driver."archivedAt" IS NULL
+          AND purchase."currentStage" IN (${stages})
+          ${searchCondition}
+      `.then((rows) => rows[0]?.count ?? 0) : this.prisma.driverProduct.count({ where }),
       this.prisma.driverProduct.findMany({
         where,
         select: {
@@ -124,6 +196,23 @@ export class SupplierSettlementsService {
         },
       }),
     ]);
+    const pageProducts = orderedProductIds.length === 0 ? [] : await this.prisma.driverProduct.findMany({
+      where: { ...where, id: { in: orderedProductIds.map(({ id }) => id) } },
+      include: {
+        driver: { select: { id: true, fullName: true, mobile: true, archivedAt: true } },
+        purchase: { select: { id: true, sequence: true, currentStage: true } },
+        supplierPayable: { select: { payableTotal: true, storeName: true } },
+        supplierSettlements: {
+          orderBy: { createdAt: 'asc' },
+          include: { registeredBy: { select: { name: true } } },
+        },
+      },
+    });
+    const productsById = new Map(pageProducts.map((product) => [product.id, product]));
+    const products = orderedProductIds.flatMap(({ id }) => {
+      const product = productsById.get(id);
+      return product ? [product] : [];
+    });
 
     const remainingDebtTotal = balanceProducts.reduce((sum, product) => {
       const lastSettlement = product.supplierSettlements.at(-1);

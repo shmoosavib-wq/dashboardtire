@@ -370,6 +370,10 @@ try {
     assert.equal(settledProduct.payableTotal, '9000000');
     assert.equal(settledProduct.paidTotal, '3000000');
     assert.equal(settledProduct.remaining, '6000000');
+    const byProduct = await request(financeSession, 'GET', `/supplier-settlements?page=1&pageSize=10&search=${encodeURIComponent('Smoke tire')}`);
+    assert.deepEqual(byProduct.data.items.map((item) => item.id), [product.id]);
+    const byDriver = await request(financeSession, 'GET', `/supplier-settlements?page=1&pageSize=10&search=${encodeURIComponent(created.fullName)}`);
+    assert.ok(byDriver.data.items.some((item) => item.id === product.id));
   });
 
   await check('document download returns original bytes and is audit logged', async () => {

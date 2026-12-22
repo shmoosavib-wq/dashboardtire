@@ -21,8 +21,9 @@ export class SupplierSettlementsController {
   list(
     @Query('page', new ParseIntPipe({ optional: true })) page?: number,
     @Query('pageSize', new ParseIntPipe({ optional: true })) pageSize?: number,
+    @Query('search') search?: string,
   ) {
-    return this.settlements.list(page, pageSize);
+    return this.settlements.list(page, pageSize, search);
   }
 
   @Post('products')
